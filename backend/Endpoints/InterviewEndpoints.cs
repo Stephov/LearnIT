@@ -15,6 +15,53 @@ public static class InterviewEndpoints
         api.MapGet("/questions", async (string? nicheId, InterviewService interview, CancellationToken ct) =>
             Results.Ok(await interview.GetQuestionBankAsync(nicheId, ct)));
 
+        api.MapPost("/questions", async (BankQuestionWriteRequest? body, InterviewService interview, CancellationToken ct) =>
+        {
+            if (body is null)
+            {
+                return Results.BadRequest(new { error = "Укажите текст вопроса и эталонный ответ." });
+            }
+
+            try
+            {
+                return Results.Ok(await interview.CreateBankQuestionAsync(body, ct));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        api.MapPut("/questions/{id:guid}", async (Guid id, BankQuestionWriteRequest? body, InterviewService interview, CancellationToken ct) =>
+        {
+            if (body is null)
+            {
+                return Results.BadRequest(new { error = "Укажите текст вопроса и эталонный ответ." });
+            }
+
+            try
+            {
+                return Results.Ok(await interview.UpdateBankQuestionAsync(id, body, ct));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        api.MapDelete("/questions/{id:guid}", async (Guid id, InterviewService interview, CancellationToken ct) =>
+        {
+            try
+            {
+                await interview.DeleteBankQuestionAsync(id, ct);
+                return Results.NoContent();
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
         api.MapPost("/questions/select", async (SelectQuestionRequest? body, InterviewService interview, CancellationToken ct) =>
         {
             try

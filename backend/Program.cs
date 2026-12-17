@@ -9,10 +9,6 @@ var builder = WebApplication.CreateBuilder(args);
 var dataDir = Path.Combine(builder.Environment.ContentRootPath, "App_Data");
 Directory.CreateDirectory(dataDir);
 var dbPath = Path.Combine(dataDir, "learnit.db");
-var logDir = Path.Combine(dataDir, "logs");
-Directory.CreateDirectory(logDir);
-
-builder.Logging.AddProvider(new FileLoggerProvider(logDir));
 
 var llmSettings = LlmSettings.From(builder.Configuration);
 builder.Services.AddSingleton(llmSettings);
@@ -87,8 +83,7 @@ app.MapGet("/api/health", (ILlmClient llm) =>
         cursorApiKeyPresent = d.CursorApiKeyPresent,
         cursorAgentIdPresent = d.CursorAgentIdPresent,
         cursorRepoUrlPresent = d.CursorRepoUrlPresent,
-        model = d.Model,
-        logDirectory = logDir
+        model = d.Model
     });
 });
 

@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  createBankQuestion,
+  deleteBankQuestion,
   getExpectedAnswer,
   getNiches,
   getQuestionBank,
   selectQuestion,
-  submitAnswer
+  submitAnswer,
+  updateBankQuestion
 } from "./api.js";
 
 const DEFAULT_NICHE = "csharp";
@@ -27,6 +30,9 @@ export default function App() {
   const [expected, setExpected] = useState(null);
   const [bank, setBank] = useState([]);
   const [showBank, setShowBank] = useState(false);
+  const [drafts, setDrafts] = useState({});
+  const [newText, setNewText] = useState("");
+  const [newAnswer, setNewAnswer] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -49,6 +55,21 @@ export default function App() {
       })
       .catch((err) => setError(err.message));
   }, []);
+
+  function draftsFromBank(list) {
+    const next = {};
+    for (const item of list) {
+      next[item.id] = { text: item.text, expectedAnswer: item.expectedAnswer };
+    }
+    return next;
+  }
+
+  async function reloadBank() {
+    const list = await getQuestionBank(appliedNiche);
+    setBank(list);
+    setDrafts(draftsFromBank(list));
+    return list;
+  }
 
   async function onChooseNiche() {
     setAppliedNiche(selectedNiche);
@@ -73,6 +94,9 @@ export default function App() {
         current?.text
       );
       setCurrent(question);
+      if (showBank) {
+        await reloadBank();
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -116,14 +140,74 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
-      const list = await getQuestionBank(appliedNiche);
-      setBank(list);
+      await reloadBank();
       setShowBank(true);
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function onAddQuestion() {
+    if (!newText.trim() || !newAnswer.trim()) {
+      setError("Заполните текст вопроса и эталонный ответ.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await createBankQuestion(appliedNiche, newText.trim(), newAnswer.trim());
+      setNewText("");
+      setNewAnswer("");
+      await reloadBank();
+      setShowBank(true);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onSaveQuestion(id) {
+    const draft = drafts[id];
+    if (!draft?.text.trim() || !draft?.expectedAnswer.trim()) {
+      setError("Вопрос и эталонный ответ не могут быть пустыми.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await updateBankQuestion(id, draft.text.trim(), draft.expectedAnswer.trim());
+      await reloadBank();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDeleteQuestion(id) {
+    if (!window.confirm("Удалить этот вопрос из банка?")) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await deleteBankQuestion(id);
+      await reloadBank();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function updateDraft(id, field, value) {
+    setDrafts((prev) => ({
+      ...prev,
+      [id]: { ...prev[id], [field]: value }
+    }));
   }
 
   const canAnswer = Boolean(current) && answer.trim().length > 0 && !busy;
@@ -171,7 +255,7 @@ export default function App() {
         <p className="hint">
           Текущая ниша: <strong>{appliedNicheName}</strong>
           {generateNew
-            ? ". Будет сгенерирован похожий вопрос (LLM или запасной вариант, без повторов)."
+            ? ". Будет сгенерирован похожий вопрос и сохранён в банк вместе с эталоном."
             : ". Вопрос будет выбран из подготовленного списка."}
         </p>
       </section>
@@ -234,23 +318,82 @@ export default function App() {
           </button>
         </div>
         {showBank ? (
-          bank.length === 0 ? (
-            <p className="muted">В этой нише пока нет подготовленных вопросов.</p>
-          ) : (
-            <ul className="history">
-              {bank.map((item) => (
-                <li key={item.id}>
-                  <div className="history-head">
-                    <span>{item.nicheName}</span>
-                  </div>
-                  <p className="question-text">{item.text}</p>
-                  <p>
-                    <strong>Ответ:</strong> {item.expectedAnswer}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          )
+          <>
+            <div className="add-form">
+              <h3>Добавить вопрос</h3>
+              <label className="field block">
+                <span>Вопрос</span>
+                <textarea
+                  rows={3}
+                  value={newText}
+                  onChange={(e) => setNewText(e.target.value)}
+                  placeholder="Текст нового вопроса"
+                  disabled={busy}
+                />
+              </label>
+              <label className="field block">
+                <span>Эталонный ответ</span>
+                <textarea
+                  rows={4}
+                  value={newAnswer}
+                  onChange={(e) => setNewAnswer(e.target.value)}
+                  placeholder="Правильный ответ"
+                  disabled={busy}
+                />
+              </label>
+              <button
+                type="button"
+                className="primary"
+                onClick={onAddQuestion}
+                disabled={busy || !newText.trim() || !newAnswer.trim()}
+              >
+                Сохранить в банк
+              </button>
+            </div>
+
+            {bank.length === 0 ? (
+              <p className="muted">В этой нише пока нет подготовленных вопросов.</p>
+            ) : (
+              <ul className="history">
+                {bank.map((item) => {
+                  const draft = drafts[item.id] || { text: item.text, expectedAnswer: item.expectedAnswer };
+                  return (
+                    <li key={item.id}>
+                      <div className="history-head">
+                        <span>{item.nicheName}</span>
+                      </div>
+                      <label className="field block">
+                        <span>Вопрос</span>
+                        <textarea
+                          rows={3}
+                          value={draft.text}
+                          onChange={(e) => updateDraft(item.id, "text", e.target.value)}
+                          disabled={busy}
+                        />
+                      </label>
+                      <label className="field block">
+                        <span>Эталонный ответ</span>
+                        <textarea
+                          rows={4}
+                          value={draft.expectedAnswer}
+                          onChange={(e) => updateDraft(item.id, "expectedAnswer", e.target.value)}
+                          disabled={busy}
+                        />
+                      </label>
+                      <div className="toolbar">
+                        <button type="button" className="primary" onClick={() => onSaveQuestion(item.id)} disabled={busy}>
+                          Сохранить
+                        </button>
+                        <button type="button" className="danger" onClick={() => onDeleteQuestion(item.id)} disabled={busy}>
+                          Удалить
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </>
         ) : (
           <p className="muted">Банк вопросов скрыт, пока не нажмёте кнопку.</p>
         )}

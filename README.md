@@ -52,11 +52,11 @@ Vite проксирует `/api` на бэкенд `5088`.
 
 1. **Выбрать нишу** — по умолчанию C#. Можно сменить в списке и нажать кнопку.
 2. **Выбрать вопрос** — случайный вопрос из списка этой ниши.
-3. **Новый вопрос** — если галочка включена, бэкенд просит LLM сгенерировать похожий вопрос. Без ключа API приходит запасной вопрос и явное сообщение.
+3. **Новый вопрос** — если галочка включена, бэкенд генерирует похожий вопрос и **сразу сохраняет его и эталон в банк**.
 4. Поле **Ответ** появляется под вопросом.
 5. **Ответить** активна только при непустом ответе. Вердикт показывается ниже.
 6. **Посмотреть ответ** — эталон для текущего вопроса.
-7. **Показать все вопросы** — банк подготовленных вопросов и эталонных ответов (не история ваших попыток).
+7. **Показать все вопросы** — банк: можно добавить вопрос, править текст и эталон, удалить. Изменения пишутся в SQLite.
 
 В нише C# сейчас 12 собеседовательных вопросов (текст и эталон — в `backend\Data\SeedData.cs`). Если база уже создана, эталоны дописываются в существующие строки; после смены формулировок удалите `backend\App_Data\learnit.db`.
 
@@ -120,11 +120,9 @@ dotnet user-secrets set "Cursor:RepoUrl" "https://github.com/org/repo"
 
 Каждый HTTP-запрос пишется с методом, путём, статусом, временем и флагом **есть ли ключ LLM** (имя переменной, не значение ключа). Отдельно логируется, почему «Новый вопрос» пошёл в LLM или в запасной путь.
 
-Где смотреть:
+Где смотреть: консоль `dotnet run` или окно Output в Visual Studio (ASP.NET Core / Debug). Файловых логов нет.
 
-1. **Консоль** `dotnet run` или окно Output в Visual Studio (ASP.NET Core / Debug).
-2. **Файл** `D:\Step\Programs\_WEB\LearnIT\backend\App_Data\logs\learnit-ГГГГММДД.log` (время локальное, Asia/Yerevan на этой машине).
-3. `GET http://localhost:5088/api/health` — `llmKeyPresent`, `llmKeySource`, `cursorApiKeyPresent`, `cursorAgentIdPresent`, `cursorRepoUrlPresent` и путь `logDirectory`.
+`GET http://localhost:5088/api/health` — `llmKeyPresent`, `llmKeySource`, `cursorApiKeyPresent` (без значений ключей).
 
 Значения ключей в логи не пишутся — только `present`/`absent` и имя переменной.
 
@@ -132,6 +130,9 @@ dotnet user-secrets set "Cursor:RepoUrl" "https://github.com/org/repo"
 
 - `GET /api/niches`
 - `GET /api/questions?nicheId=csharp` — банк вопросов и эталонов
+- `POST /api/questions` — добавить вопрос в банк
+- `PUT /api/questions/{id}` — править вопрос и эталон
+- `DELETE /api/questions/{id}` — удалить из банка
 - `POST /api/questions/select`
 - `POST /api/attempts/{id}/answer`
 - `GET /api/attempts/{id}/expected` — эталон текущего вопроса
@@ -140,6 +141,5 @@ dotnet user-secrets set "Cursor:RepoUrl" "https://github.com/org/repo"
 ## Что ещё не сделано
 
 - Нет входа пользователя: история общая на эту установку.
-- Нет админки для правки банка вопросов.
 - Нет стриминга LLM и оценки по рубрикам сложнее JSON `correct|partial|incorrect`.
 - Репозиторий GitHub/Origin не создавался — локальная папка и есть результат.

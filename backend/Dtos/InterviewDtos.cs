@@ -28,3 +28,5 @@ public sealed record BankQuestionDto(
     string NicheName,
     string Text,
     string ExpectedAnswer);
+
+public sealed record BankQuestionWriteRequest(string? NicheId, string Text, string ExpectedAnswer);

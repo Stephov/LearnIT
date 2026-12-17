@@ -76,9 +76,15 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
                 : request.ContextQuestion.Trim();
             var result = await GenerateSimilarAsync(niche, context, cancellationToken);
             text = result.Text;
-            note = result.Note;
-            sourceId = result.SourceQuestionId;
-            expected = result.ExpectedAnswer;
+            expected = string.IsNullOrWhiteSpace(result.ExpectedAnswer)
+                ? "Эталон не был сгенерирован. Добавьте ответ в банке вопросов."
+                : result.ExpectedAnswer;
+            var saved = await EnsureBankQuestionAsync(niche, text, expected, cancellationToken);
+            sourceId = saved.Id;
+            expected = saved.ExpectedAnswer;
+            note = string.IsNullOrWhiteSpace(result.Note)
+                ? "Вопрос сохранён в банк."
+                : result.Note + " Вопрос сохранён в банк.";
         }
         else
         {
@@ -105,6 +111,69 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         await db.SaveChangesAsync(cancellationToken);
 
         return new QuestionShownDto(attempt.Id, niche.Id, niche.Name, text, generated, note);
+    }
+
+    public async Task<BankQuestionDto> CreateBankQuestionAsync(
+        BankQuestionWriteRequest request,
+        CancellationToken cancellationToken)
+    {
+        var text = RequireText(request.Text, "Текст вопроса не может быть пустым.");
+        var expected = RequireText(request.ExpectedAnswer, "Эталонный ответ не может быть пустым.");
+        var nicheId = string.IsNullOrWhiteSpace(request.NicheId) ? "csharp" : request.NicheId.Trim();
+        var niche = await db.Niches.FirstOrDefaultAsync(x => x.Id == nicheId, cancellationToken)
+            ?? throw new InvalidOperationException("Ниша не найдена.");
+
+        var duplicate = await FindBankQuestionAsync(nicheId, text, cancellationToken);
+        if (duplicate is not null)
+        {
+            throw new InvalidOperationException("Такой вопрос уже есть в банке.");
+        }
+
+        var question = new Question
+        {
+            Id = Guid.NewGuid(),
+            NicheId = niche.Id,
+            Text = text,
+            ExpectedAnswer = expected,
+            Keywords = ""
+        };
+        db.Questions.Add(question);
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Банк: добавлен вопрос {Id} ниша={Niche}", question.Id, niche.Id);
+        return ToDto(question, niche.Name);
+    }
+
+    public async Task<BankQuestionDto> UpdateBankQuestionAsync(
+        Guid id,
+        BankQuestionWriteRequest request,
+        CancellationToken cancellationToken)
+    {
+        var text = RequireText(request.Text, "Текст вопроса не может быть пустым.");
+        var expected = RequireText(request.ExpectedAnswer, "Эталонный ответ не может быть пустым.");
+        var question = await db.Questions.Include(x => x.Niche)
+            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? throw new InvalidOperationException("Вопрос не найден.");
+
+        var duplicate = await FindBankQuestionAsync(question.NicheId, text, cancellationToken);
+        if (duplicate is not null && duplicate.Id != id)
+        {
+            throw new InvalidOperationException("Такой вопрос уже есть в банке.");
+        }
+
+        question.Text = text;
+        question.ExpectedAnswer = expected;
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Банк: изменён вопрос {Id}", question.Id);
+        return ToDto(question, question.Niche?.Name ?? question.NicheId);
+    }
+
+    public async Task DeleteBankQuestionAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var question = await db.Questions.FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? throw new InvalidOperationException("Вопрос не найден.");
+        db.Questions.Remove(question);
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Банк: удалён вопрос {Id} ниша={Niche}", id, question.NicheId);
     }
 
     public async Task<VerdictDto> SubmitAnswerAsync(
@@ -165,7 +234,11 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             .Where(x => x.NicheId == niche.Id && x.WasGenerated)
             .Select(x => x.QuestionText)
             .ToListAsync(cancellationToken);
-        var usedSet = used.Select(Normalize).ToHashSet(StringComparer.Ordinal);
+        var bankTexts = await db.Questions.AsNoTracking()
+            .Where(x => x.NicheId == niche.Id)
+            .Select(x => x.Text)
+            .ToListAsync(cancellationToken);
+        var usedSet = used.Concat(bankTexts).Select(Normalize).ToHashSet(StringComparer.Ordinal);
 
         var diagnostics = llm.Diagnostics;
         logger.LogInformation(
@@ -182,7 +255,11 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         if (llm.IsConfigured)
         {
-            var generated = await TryGenerateWithLlmAsync(niche.Name, contextQuestion, used, cancellationToken);
+            var generated = await TryGenerateWithLlmAsync(
+                niche.Name,
+                contextQuestion,
+                used.Concat(bankTexts).ToList(),
+                cancellationToken);
             if (generated is not null && !usedSet.Contains(Normalize(generated.Value.Question)))
             {
                 logger.LogInformation("Новый вопрос: использован {Provider}, вопрос уникален.", diagnostics.ProviderName);
@@ -448,6 +525,63 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         }
 
         return a.Contains(b) || b.Contains(a) ? 1 : 0;
+    }
+
+    private async Task<Question> EnsureBankQuestionAsync(
+        Niche niche,
+        string text,
+        string expected,
+        CancellationToken cancellationToken)
+    {
+        var existing = await FindBankQuestionAsync(niche.Id, text, cancellationToken);
+        if (existing is not null)
+        {
+            if (string.IsNullOrWhiteSpace(existing.ExpectedAnswer) && !string.IsNullOrWhiteSpace(expected))
+            {
+                existing.ExpectedAnswer = expected;
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            return existing;
+        }
+
+        var question = new Question
+        {
+            Id = Guid.NewGuid(),
+            NicheId = niche.Id,
+            Text = text.Trim(),
+            ExpectedAnswer = expected.Trim(),
+            Keywords = ""
+        };
+        db.Questions.Add(question);
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Банк: автосохранён сгенерированный вопрос {Id}", question.Id);
+        return question;
+    }
+
+    private async Task<Question?> FindBankQuestionAsync(
+        string nicheId,
+        string text,
+        CancellationToken cancellationToken)
+    {
+        var normalized = Normalize(text);
+        var candidates = await db.Questions
+            .Where(x => x.NicheId == nicheId)
+            .ToListAsync(cancellationToken);
+        return candidates.FirstOrDefault(x => Normalize(x.Text) == normalized);
+    }
+
+    private static BankQuestionDto ToDto(Question question, string nicheName) =>
+        new(question.Id, question.NicheId, nicheName, question.Text, question.ExpectedAnswer);
+
+    private static string RequireText(string? value, string error)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new InvalidOperationException(error);
+        }
+
+        return value.Trim();
     }
 
     private static Question PickRandom(IReadOnlyList<Question> questions) =>

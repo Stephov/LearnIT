@@ -109,6 +109,12 @@ button.primary {
   border-color: var(--accent);
 }
 
+button.danger {
+  background: #fff;
+  color: var(--bad);
+  border-color: #ffccc7;
+}
+
 button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -172,6 +178,22 @@ button:disabled {
 .verdict.incorrect {
   background: #fff1f0;
   border-color: #ffccc7;
+}
+
+.add-form {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+}
+
+.add-form h3 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.add-form .field.block {
+  margin: 8px 0;
 }
 
 .history {
