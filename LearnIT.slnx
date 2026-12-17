@@ -2,4 +2,14 @@
   <Folder Name="/backend/">
     <Project Path="backend/LearnIT.Api.csproj" />
   </Folder>
+  <Folder Name="/frontend/">
+    <Project Path="frontend/LearnIT.Web.esproj">
+      <Build />
+      <Deploy />
+    </Project>
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path="README.md" />
+    <File Path=".gitignore" />
+  </Folder>
 </Solution>

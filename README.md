@@ -12,9 +12,17 @@
 
 MAUI не используется.
 
+## Как открыть в Visual Studio
+
+File → Open → Project/Solution (или двойной щелчок):
+
+`D:\Step\Programs\_WEB\LearnIT\LearnIT.slnx`
+
+Нужна Visual Studio 2022 17.13+ / VS 2026 с поддержкой XML-solution (`.slnx`). В Solution Explorer: **backend** (`LearnIT.Api`), **frontend** (`LearnIT.Web`), README. F5 — API; сайт — `npm run dev` у `LearnIT.Web`.
+
 ## Как запустить
 
-Нужны **два терминала**. Сначала бэкенд, затем фронтенд.
+Нужны **два терминала**. Сначала бэкенд, затем фронтенд. Можно открыть `LearnIT.slnx` и запускать API из Visual Studio.
 
 ### 1. Бэкенд
 
