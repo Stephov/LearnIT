@@ -36,16 +36,12 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             query = query.Where(x => x.NicheId == nicheId);
         }
 
-        return await query
+        var rows = await query
             .OrderBy(x => x.Niche!.Name)
             .ThenBy(x => x.Text)
-            .Select(x => new BankQuestionDto(
-                x.Id,
-                x.NicheId,
-                x.Niche != null ? x.Niche.Name : x.NicheId,
-                x.Text,
-                x.ExpectedAnswer))
             .ToListAsync(cancellationToken);
+
+        return rows.Select(x => ToDto(x, x.Niche != null ? x.Niche.Name : x.NicheId)).ToList();
     }
 
     public async Task<QuestionShownDto> SelectQuestionAsync(
@@ -69,7 +65,15 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         Guid? sourceId = null;
         string? expected = null;
 
-        if (generated)
+        if (request.QuestionId is Guid questionId)
+        {
+            var picked = niche.Questions.FirstOrDefault(x => x.Id == questionId)
+                ?? throw new InvalidOperationException("Вопрос не найден в банке этой ниши.");
+            text = picked.Text;
+            sourceId = picked.Id;
+            expected = picked.ExpectedAnswer;
+        }
+        else if (generated)
         {
             var context = string.IsNullOrWhiteSpace(request.ContextQuestion)
                 ? PickRandom(niche.Questions).Text
@@ -110,7 +114,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         db.Attempts.Add(attempt);
         await db.SaveChangesAsync(cancellationToken);
 
-        return new QuestionShownDto(attempt.Id, niche.Id, niche.Name, text, generated, note);
+        return new QuestionShownDto(attempt.Id, sourceId, niche.Id, niche.Name, text, generated, note);
     }
 
     public async Task<BankQuestionDto> CreateBankQuestionAsync(
@@ -288,7 +292,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         if (fallback is null)
         {
             logger.LogWarning("Новый вопрос: запасные уникальные формулировки закончились.");
-            throw new InvalidOperationException("Все запасные «новые вопросы» уже были показаны. Снимите галочку «Новый вопрос» или очистите базу попыток.");
+            throw new InvalidOperationException("Все запасные «новые вопросы» уже были показаны. Выберите вопрос из списка или очистите банк.");
         }
 
         var note = llm.IsConfigured
@@ -310,9 +314,13 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         var raw = await llm.CompleteAsync(
             """
-            Ты — собеседующий по программированию. Отвечай ТОЛЬКО JSON без markdown:
-            {"question":"текст нового вопроса на русском","expectedAnswer":"краткий эталонный ответ на русском"}
-            Вопрос должен быть по той же теме и уровню, но не копией исходного и не повтором списка запрещённых.
+            Ты — собеседующий и преподаватель. Отвечай ТОЛЬКО JSON без обёртки:
+            {"question":"текст нового вопроса на русском","expectedAnswer":"развёрнутый эталон на русском в Markdown"}
+            Эталон обязан быть длинным и структурированным, в стиле подробного ответа ChatGPT:
+            - заголовок и разделы ## 1. ... ## 6. ...
+            - абзацы, списки, таблицы Markdown
+            - примеры C# в блоках ```csharp
+            Не копируй исходный вопрос и не повторяй запрещённый список.
             """,
             $"Ниша: {nicheName}. Похожий контекст: {contextQuestion}\n{avoid}",
             cancellationToken);
@@ -366,8 +374,11 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         {
             var raw = await llm.CompleteAsync(
                 """
-                Ты — строгий, но справедливый экзаменатор. Отвечай ТОЛЬКО JSON без markdown:
-                {"status":"correct"|"partial"|"incorrect","text":"краткий разбор на русском"}
+                Ты — строгий, но справедливый экзаменатор. Эталонные ответы в банке — развёрнутые, со структурой, таблицами и кодом.
+                Оценивай полноту: определения, когда выполняется код, отличия операторов, примеры, ловушки.
+                Короткий ответ без структуры — максимум partial.
+                Отвечай ТОЛЬКО JSON:
+                {"status":"correct"|"partial"|"incorrect","text":"разбор на русском; можно короткие абзацы"}
                 """,
                 $"Вопрос: {question}\nОтвет кандидата: {answer}",
                 cancellationToken);
@@ -572,7 +583,19 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
     }
 
     private static BankQuestionDto ToDto(Question question, string nicheName) =>
-        new(question.Id, question.NicheId, nicheName, question.Text, question.ExpectedAnswer);
+        new(question.Id, question.NicheId, nicheName, question.Text, question.ExpectedAnswer, ShortTitle(question.Text));
+
+    internal static string ShortTitle(string text)
+    {
+        var line = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var q = line.IndexOf('?');
+        if (q > 8 && q <= 96)
+        {
+            return line[..(q + 1)];
+        }
+
+        return line.Length <= 72 ? line : line[..69] + "...";
+    }
 
     private static string RequireText(string? value, string error)
     {

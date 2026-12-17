@@ -47,7 +47,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     await db.Database.EnsureCreatedAsync();
     await SchemaUpgrades.ApplyAsync(db);
-    await SeedData.EnsureSeededAsync(db);
+    await SeedData.EnsureSeededAsync(db, app.Environment.ContentRootPath);
 
     var llm = scope.ServiceProvider.GetRequiredService<ILlmClient>();
     var d = llm.Diagnostics;

@@ -66,7 +66,7 @@ public static class InterviewEndpoints
         {
             try
             {
-                var request = body ?? new SelectQuestionRequest("csharp", false, null);
+                var request = body ?? new SelectQuestionRequest("csharp", false, null, null);
                 var question = await interview.SelectQuestionAsync(request, ct);
                 return Results.Ok(question);
             }

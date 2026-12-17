@@ -12,15 +12,16 @@ export async function getNiches() {
   return readJson(await fetch("/api/niches"));
 }
 
-export async function selectQuestion(nicheId, generateNew, contextQuestion) {
+export async function selectQuestion(nicheId, generateNew, contextQuestion, questionId) {
   return readJson(
     await fetch("/api/questions/select", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         nicheId,
-        generateNew,
-        contextQuestion: contextQuestion || null
+        generateNew: Boolean(generateNew),
+        contextQuestion: contextQuestion || null,
+        questionId: questionId || null
       })
     })
   );
