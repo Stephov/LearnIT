@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+**/App_Data/
+*.db
+*.db-shm
+*.db-wal
+frontend/node_modules/
+frontend/dist/
+.vs/
+*.user
+.env
+.env.local

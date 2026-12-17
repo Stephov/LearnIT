@@ -1,0 +1,25 @@
+@LearnIT.Api_HostAddress = http://localhost:5088
+
+GET {{LearnIT.Api_HostAddress}}/api/health
+Accept: application/json
+
+###
+
+GET {{LearnIT.Api_HostAddress}}/api/niches
+Accept: application/json
+
+###
+
+GET {{LearnIT.Api_HostAddress}}/api/questions?nicheId=csharp
+Accept: application/json
+
+###
+
+POST {{LearnIT.Api_HostAddress}}/api/questions/select
+Content-Type: application/json
+
+{
+  "nicheId": "csharp",
+  "generateNew": false,
+  "contextQuestion": null
+}

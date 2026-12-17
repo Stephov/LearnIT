@@ -1,0 +1,137 @@
+# LearnIT
+
+Локальный учебный сайт: ниша → вопрос → ответ → оценка. Интерфейс на русском.
+
+Путь проекта: `D:\Step\Programs\_WEB\LearnIT`
+
+Рядом в `D:\Step\Programs\_WEB` проекта **ReactAnton не оказалось**, поэтому стек такой:
+
+- React (Vite) — фронтенд
+- ASP.NET Core Web API (.NET 10) — бэкенд
+- SQLite — история вопросов, ответов и вердиктов
+
+MAUI не используется.
+
+## Как запустить
+
+Нужны **два терминала**. Сначала бэкенд, затем фронтенд.
+
+### 1. Бэкенд
+
+```powershell
+cd D:\Step\Programs\_WEB\LearnIT\backend
+dotnet restore
+dotnet run
+```
+
+API: `http://localhost:5088`  
+Проверка: `http://localhost:5088/api/health`
+
+База создаётся автоматически: `backend\App_Data\learnit.db`.
+
+### 2. Фронтенд
+
+```powershell
+cd D:\Step\Programs\_WEB\LearnIT\frontend
+npm install
+npm run dev
+```
+
+Сайт: `http://localhost:5173`  
+Vite проксирует `/api` на бэкенд `5088`.
+
+## Как пользоваться
+
+1. **Выбрать нишу** — по умолчанию C#. Можно сменить в списке и нажать кнопку.
+2. **Выбрать вопрос** — случайный вопрос из списка этой ниши.
+3. **Новый вопрос** — если галочка включена, бэкенд просит LLM сгенерировать похожий вопрос. Без ключа API приходит запасной вопрос и явное сообщение.
+4. Поле **Ответ** появляется под вопросом.
+5. **Ответить** активна только при непустом ответе. Вердикт показывается ниже.
+6. **Посмотреть ответ** — эталон для текущего вопроса.
+7. **Показать все вопросы** — банк подготовленных вопросов и эталонных ответов (не история ваших попыток).
+
+В нише C# сейчас 12 собеседовательных вопросов (текст и эталон — в `backend\Data\SeedData.cs`). Если база уже создана, эталоны дописываются в существующие строки; после смены формулировок удалите `backend\App_Data\learnit.db`.
+
+## Cursor Cloud Agents (`CURSOR_API_KEY`)
+
+«Новый вопрос» и оценка «Ответить» идут в **Cursor Cloud Agents API** (`https://api.cursor.com/v1/agents`), если задан ключ сервиса. OpenAI **не нужен**, когда есть Cursor.
+
+Ключ **не коммитить**. Вставить его только локально, не в чат.
+
+### Как задать ключ на Windows (рекомендуется user-secrets)
+
+В PowerShell, ключ вставляете только у себя на машине:
+
+```powershell
+cd D:\Step\Programs\_WEB\LearnIT\backend
+dotnet user-secrets init
+dotnet user-secrets set "Cursor:ApiKey" "вставьте-ключ-сюда"
+```
+
+`UserSecretsId` уже есть в `LearnIT.Api.csproj`. Секреты лежат вне репозитория:
+
+`%APPDATA%\Microsoft\UserSecrets\a7f3c8e1-6b24-4d9e-9f11-2c4e6a8b0d12\secrets.json`
+
+В Visual Studio: правый клик по проекту `LearnIT.Api` → **Manage User Secrets** → тот же `Cursor:ApiKey`.
+
+Проверка без печати ключа: `dotnet user-secrets list` (значение будет видно у вас локально) или после запуска `GET http://localhost:5088/api/health` — поле `cursorApiKeyPresent: true`, `llmKeySource: CURSOR_API_KEY`.
+
+Не кладите настоящий ключ в `launchSettings.json` (файл в git). Пустой `CURSOR_API_KEY` в launch profile **затирает** user-secrets с тем же именем, поэтому в репозитории его нет. Если очень нужно через профиль VS, добавьте переменную только в локальном профиле и не коммитьте:
+
+```json
+"CURSOR_API_KEY": "вставьте-ключ-сюда"
+```
+
+Либо разово в текущей сессии PowerShell: `$env:CURSOR_API_KEY = "вставьте-ключ-сюда"` (перед `dotnet run` / F5).
+
+### Необязательные переменные (сборка без них проходит)
+
+Cloud Agents API умеет стартовать **без репозитория**. Если ваш аккаунт требует репозиторий или вы хотите гонять один и тот же агент:
+
+| Переменная | user-secrets ключ | Зачем |
+|---|---|---|
+| `CURSOR_API_KEY` | `Cursor:ApiKey` | **обязателен** для вызова Cursor |
+| `CURSOR_AGENT_ID` | `Cursor:AgentId` | уже существующий агент `bc-...`; иначе API создаст no-repo агента |
+| `CURSOR_REPO_URL` | `Cursor:RepoUrl` | GitHub/GitLab URL, только если create без repo отклоняют |
+| `CURSOR_REPO_REF` | `Cursor:StartingRef` | ветка, по умолчанию `master` |
+| `CURSOR_MODEL` | `Cursor:Model` | id из `GET /v1/models`, иначе дефолт аккаунта |
+| `CURSOR_API_BASE_URL` | `Cursor:BaseUrl` | по умолчанию `https://api.cursor.com` |
+
+Пример:
+
+```powershell
+dotnet user-secrets set "Cursor:AgentId" "bc-........"
+dotnet user-secrets set "Cursor:RepoUrl" "https://github.com/org/repo"
+```
+
+Код: `backend\Services\CursorCloudAgentClient.cs` (HTTP `POST /v1/agents`, `POST /v1/agents/{id}/runs`, опрос `GET .../runs/{runId}`).
+
+Запасной путь OpenAI (`OPENAI_API_KEY` / `LEARNIT_LLM_API_KEY`) остаётся, но **не требуется**, если задан Cursor. Без ключей UI работает на запасных вопросах и эвристике.
+
+## Логи
+
+Каждый HTTP-запрос пишется с методом, путём, статусом, временем и флагом **есть ли ключ LLM** (имя переменной, не значение ключа). Отдельно логируется, почему «Новый вопрос» пошёл в LLM или в запасной путь.
+
+Где смотреть:
+
+1. **Консоль** `dotnet run` или окно Output в Visual Studio (ASP.NET Core / Debug).
+2. **Файл** `D:\Step\Programs\_WEB\LearnIT\backend\App_Data\logs\learnit-ГГГГММДД.log` (время локальное, Asia/Yerevan на этой машине).
+3. `GET http://localhost:5088/api/health` — `llmKeyPresent`, `llmKeySource`, `cursorApiKeyPresent`, `cursorAgentIdPresent`, `cursorRepoUrlPresent` и путь `logDirectory`.
+
+Значения ключей в логи не пишутся — только `present`/`absent` и имя переменной.
+
+## API
+
+- `GET /api/niches`
+- `GET /api/questions?nicheId=csharp` — банк вопросов и эталонов
+- `POST /api/questions/select`
+- `POST /api/attempts/{id}/answer`
+- `GET /api/attempts/{id}/expected` — эталон текущего вопроса
+- `GET /api/health` — `llmConfigured`, `llmProvider`, `cursorApiKeyPresent`
+
+## Что ещё не сделано
+
+- Нет входа пользователя: история общая на эту установку.
+- Нет админки для правки банка вопросов.
+- Нет стриминга LLM и оценки по рубрикам сложнее JSON `correct|partial|incorrect`.
+- Репозиторий GitHub/Origin не создавался — локальная папка и есть результат.
