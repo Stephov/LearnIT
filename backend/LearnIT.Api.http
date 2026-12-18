@@ -21,5 +21,6 @@ Content-Type: application/json
 {
   "nicheId": "csharp",
   "generateNew": false,
-  "contextQuestion": null
+  "contextQuestion": null,
+  "questionId": null
 }

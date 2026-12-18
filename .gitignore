@@ -10,3 +10,4 @@ frontend/dist/
 *.user
 .env
 .env.local
+/key.txt

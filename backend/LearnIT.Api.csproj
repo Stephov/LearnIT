@@ -13,4 +13,8 @@
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.14" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="Data\LinqDeferredAnswer.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

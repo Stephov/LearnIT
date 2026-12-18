@@ -12,15 +12,16 @@ export async function getNiches() {
   return readJson(await fetch("/api/niches"));
 }
 
-export async function selectQuestion(nicheId, generateNew, contextQuestion) {
+export async function selectQuestion(nicheId, generateNew, contextQuestion, questionId) {
   return readJson(
     await fetch("/api/questions/select", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         nicheId,
-        generateNew,
-        contextQuestion: contextQuestion || null
+        generateNew: Boolean(generateNew),
+        contextQuestion: contextQuestion || null,
+        questionId: questionId || null
       })
     })
   );
@@ -43,4 +44,31 @@ export async function getExpectedAnswer(attemptId) {
 export async function getQuestionBank(nicheId) {
   const query = nicheId ? `?nicheId=${encodeURIComponent(nicheId)}` : "";
   return readJson(await fetch(`/api/questions${query}`));
+}
+
+export async function createBankQuestion(nicheId, text, expectedAnswer) {
+  return readJson(
+    await fetch("/api/questions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nicheId, text, expectedAnswer })
+    })
+  );
+}
+
+export async function updateBankQuestion(id, text, expectedAnswer) {
+  return readJson(
+    await fetch(`/api/questions/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, expectedAnswer })
+    })
+  );
+}
+
+export async function deleteBankQuestion(id) {
+  const response = await fetch(`/api/questions/${id}`, { method: "DELETE" });
+  if (!response.ok) {
+    await readJson(response);
+  }
 }

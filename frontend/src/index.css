@@ -23,7 +23,7 @@ body {
 }
 
 .page {
-  max-width: 860px;
+  max-width: 960px;
   margin: 0 auto;
   padding: 32px 16px 64px;
 }
@@ -71,6 +71,11 @@ body {
   min-width: 180px;
 }
 
+.field.grow {
+  flex: 1;
+  min-width: 220px;
+}
+
 .field.block {
   width: 100%;
   margin: 16px 0 12px;
@@ -109,6 +114,12 @@ button.primary {
   border-color: var(--accent);
 }
 
+button.danger {
+  background: #fff;
+  color: var(--bad);
+  border-color: #ffccc7;
+}
+
 button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -121,9 +132,119 @@ button:disabled {
   padding-bottom: 8px;
 }
 
-.question-text {
-  font-size: 1.15rem;
-  line-height: 1.45;
+.preview {
+  margin: 8px 0 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px dashed var(--line);
+  background: #fbfcfe;
+}
+
+.md {
+  font-size: 1.02rem;
+  line-height: 1.7;
+  color: var(--ink);
+}
+
+.md > *:first-child {
+  margin-top: 0;
+}
+
+.md > *:last-child {
+  margin-bottom: 0;
+}
+
+.md h1,
+.md h2,
+.md h3,
+.md h4 {
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 1.15em 0 0.45em;
+}
+
+.md h1 {
+  font-size: 1.45rem;
+}
+
+.md h2 {
+  font-size: 1.22rem;
+}
+
+.md h3 {
+  font-size: 1.08rem;
+}
+
+.md p {
+  margin: 0.7em 0;
+}
+
+.md strong {
+  font-weight: 700;
+}
+
+.md ul,
+.md ol {
+  margin: 0.5em 0 0.8em;
+  padding-left: 1.4em;
+}
+
+.md li {
+  margin: 0.25em 0;
+}
+
+.md blockquote {
+  margin: 0.8em 0;
+  padding: 8px 14px;
+  border-left: 3px solid var(--accent);
+  background: #f4f8ff;
+  color: #243044;
+}
+
+.md table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.9em 0;
+  font-size: 0.95rem;
+}
+
+.md th,
+.md td {
+  border: 1px solid var(--line);
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.md th {
+  background: #eef3f8;
+  font-weight: 700;
+}
+
+.md pre {
+  margin: 0.85em 0;
+  padding: 14px 16px;
+  overflow: auto;
+  border-radius: 12px;
+  background: #0d1117;
+  color: #e6edf3;
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+
+.md pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+}
+
+.md :not(pre) > code {
+  font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+  font-size: 0.9em;
+  background: #eef2f6;
+  border-radius: 6px;
+  padding: 0.1em 0.35em;
 }
 
 .tag {
@@ -172,6 +293,22 @@ button:disabled {
 .verdict.incorrect {
   background: #fff1f0;
   border-color: #ffccc7;
+}
+
+.add-form {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+}
+
+.add-form h3 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.add-form .field.block {
+  margin: 8px 0;
 }
 
 .history {

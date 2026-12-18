@@ -2,10 +2,11 @@ namespace LearnIT.Api.Dtos;
 
 public sealed record NicheDto(string Id, string Name);
 
-public sealed record SelectQuestionRequest(string NicheId, bool GenerateNew, string? ContextQuestion);
+public sealed record SelectQuestionRequest(string NicheId, bool GenerateNew, string? ContextQuestion, Guid? QuestionId);
 
 public sealed record QuestionShownDto(
     Guid AttemptId,
+    Guid? BankQuestionId,
     string NicheId,
     string NicheName,
     string Text,
@@ -27,4 +28,7 @@ public sealed record BankQuestionDto(
     string NicheId,
     string NicheName,
     string Text,
-    string ExpectedAnswer);
+    string ExpectedAnswer,
+    string ShortTitle);
+
+public sealed record BankQuestionWriteRequest(string? NicheId, string Text, string ExpectedAnswer);

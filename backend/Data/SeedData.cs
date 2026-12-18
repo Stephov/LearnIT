@@ -5,18 +5,26 @@ namespace LearnIT.Api.Data;
 
 public static class SeedData
 {
-    public static async Task EnsureSeededAsync(AppDbContext db, CancellationToken cancellationToken = default)
+    public const string LinqDeferredQuestion =
+        "Что такое отложенное выполнение LINQ (deferred execution)? Когда запрос выполняется фактически?";
+
+    public static async Task EnsureSeededAsync(
+        AppDbContext db,
+        string contentRoot,
+        CancellationToken cancellationToken = default)
     {
+        var linqAnswer = LoadLinqAnswer(contentRoot);
+
         if (!await db.Questions.AnyAsync(cancellationToken))
         {
             var csharp = new Niche { Id = "csharp", Name = "C#" };
-            csharp.Questions = Bank().Select(item => Q(csharp, item)).ToList();
+            csharp.Questions = Bank(linqAnswer).Select(item => Q(csharp, item)).ToList();
             db.Niches.Add(csharp);
             await db.SaveChangesAsync(cancellationToken);
             return;
         }
 
-        foreach (var item in Bank())
+        foreach (var item in Bank(linqAnswer))
         {
             var existing = await db.Questions.FirstOrDefaultAsync(x => x.Text == item.Text, cancellationToken);
             if (existing is null)
@@ -24,7 +32,8 @@ public static class SeedData
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(existing.ExpectedAnswer) || existing.Keywords != item.Keywords)
+            var forceLinq = item.Text == LinqDeferredQuestion;
+            if (forceLinq || string.IsNullOrWhiteSpace(existing.ExpectedAnswer) || existing.Keywords != item.Keywords)
             {
                 existing.ExpectedAnswer = item.Expected;
                 existing.Keywords = item.Keywords;
@@ -32,6 +41,23 @@ public static class SeedData
         }
 
         await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private static string LoadLinqAnswer(string contentRoot)
+    {
+        foreach (var path in new[]
+                 {
+                     Path.Combine(contentRoot, "Data", "LinqDeferredAnswer.md"),
+                     Path.Combine(AppContext.BaseDirectory, "Data", "LinqDeferredAnswer.md")
+                 })
+        {
+            if (File.Exists(path))
+            {
+                return File.ReadAllText(path);
+            }
+        }
+
+        return "Большинство LINQ-операторов отложены: выполнение начинается при перечислении (`foreach`, `ToList`, `Count`).";
     }
 
     private static Question Q(Niche niche, (string Text, string Keywords, string Expected) item) =>
@@ -45,7 +71,7 @@ public static class SeedData
             ExpectedAnswer = item.Expected
         };
 
-    private static (string Text, string Keywords, string Expected)[] Bank() =>
+    private static (string Text, string Keywords, string Expected)[] Bank(string linqAnswer) =>
     [
         (
             "Чем в C# отличается class от struct? Когда уместно выбирать структуру?",
@@ -103,9 +129,9 @@ public static class SeedData
             "lock — синтаксис вокруг Monitor.Enter/Exit на одном процессе. Monitor даёт Pulse/Wait. SemaphoreSlim ограничивает N одновременных входов и умеет async. Mutex — именованная блокировка между процессами, она дороже. Не блокировать поток с lock вокруг await."
         ),
         (
-            "Что такое отложенное выполнение LINQ (deferred execution)? Когда запрос выполняется фактически?",
+            LinqDeferredQuestion,
             "linq,deferred,отложенн,foreach,tolist,enumeration",
-            "Большинство LINQ-операторов не бегут сразу: они описывают запрос. Выполнение при перечислении — foreach, ToList, Count, материализация. Из-за этого запрос может выполниться несколько раз. Операторы вроде ToArray/ToList выполняют сразу."
+            linqAnswer
         )
     ];
 }

@@ -11,10 +11,205 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 {
     private static readonly string[] FallbackTemplates =
     [
-        "Разберите на конкретном примере из кода (без копирования учебника): {0}? Чем это отличается от соседнего подхода и какую ошибку чаще всего допускают на практике?",
-        "Объясните сначала новичку, затем на уровне Senior: {0} Какие ограничения и типичные ошибки вы бы проверили в code review?",
-        "Сравните два подхода вокруг темы: {0} Когда каждый уместен и что сломается при неверном выборе?",
-        "Опишите минимальный контрпример на C#, который показывает суть вопроса: {0} Что произойдёт в рантайме, если ошибиться?"
+        "На уровне Senior, в production-сервисе: как тема «{0}» проявляется под нагрузкой? Какие failure modes, метрики и дампы вы смотрите, и какой naive-паттерн запретите в code review?",
+        "Разберите внутренности CLR/.NET вокруг: {0} Что происходит в памяти, на thread pool и при GC? Где типичный Senior-баг, который джун не заметит?",
+        "Спроектируйте границу модуля, где критично: {0} Контракты, идемпотентность, транзакции, наблюдаемость — почему учебниковое решение не пройдёт архитектурное ревью?",
+        "Сравните два production-подхода к: {0} Throughput, tail latency, аллокации, отмена, backpressure — когда какой выбираете и что сломается при неверном выборе?"
+    ];
+
+    private static readonly (string Text, string Expected)[] SeniorFallbackQuestions =
+    [
+        (
+            "Почему в ASP.NET Core возникает ThreadPool starvation даже при async/await? Как отличить её от deadlock на SynchronizationContext, какие метрики и дампы смотреть, какой паттерн (sync-over-async, .Result, Task.Run вокруг I/O) вы запретите в code review?",
+            """
+            ## 1. Суть
+            `async/await` не спасает, если продолжения не находят свободный worker: все потоки пула стоят в блокирующих вызовах, а I/O-колбэки некому выполнить.
+
+            ## 2. Starvation vs deadlock
+            | | Starvation | Deadlock (классика ASP.NET Framework) |
+            |---|---|---|
+            | Механизм | пул занят blocking-work | `.Result` ждёт контекст, который ждёт тот же поток |
+            | ASP.NET Core | нет SyncContext по умолчанию | реже, но `.GetAwaiter().GetResult()` всё равно вреден |
+            | Симптом | очередь thread pool растёт, latency «внезапно» | полный стоп запроса |
+
+            ## 3. Диагностика
+            `ThreadPool.GetAvailableThreads`, EventCounter `threadpool-queue-length`, `dotnet-dump` / `dotnet-stack`, `clrthreads`. Ищите `Monitor.Wait`, `Task.Wait`, sync I/O, `lock` вокруг `await` (не компилируется, но эквивалент через `.Result`).
+
+            ## 4. Code review
+            Запретить `.Result`/`.Wait()` на async API, `Task.Run` «чтобы сделать async» вокруг уже асинхронного I/O, длинный CPU без `Task.Run`/`Channel` на выделенном лимите.
+
+            ```csharp
+            // плохо
+            var data = http.GetStringAsync(url).Result;
+
+            // лучше
+            var data = await http.GetStringAsync(url, ct);
+            ```
+            """
+        ),
+        (
+            "Как ExecutionContext и AsyncLocal<T> протекают через await в ASP.NET Core? Чем это опасно для HttpContext, логирования и tenant-id, и когда Capture/SuppressExecutionContext имеет смысл?",
+            """
+            ## 1. ExecutionContext
+            При `await` CLR по умолчанию **захватывает** ExecutionContext: `AsyncLocal`, security, culture, `IHttpContextAccessor` через AsyncLocal.
+
+            ## 2. Утечки
+            Фоновая `Task.Run` без изоляции уносит tenant/user предыдущего запроса. Кэш «синглтон + AsyncLocal» даёт кросс-tenant баги.
+
+            ## 3. Suppress
+            `Task.Factory.StartNew(..., TaskCreationOptions.DenyChildAttach)` не отключает EC. Нужен `ExecutionContext.SuppressFlow()` или явно передать значения аргументами, а не через AsyncLocal.
+
+            ```csharp
+            var tenant = _tenant.Value;
+            _ = Task.Run(() => Process(tenant), ct); // копия значения, не AsyncLocal
+            ```
+
+            ## 4. HttpContext
+            Не использовать `HttpContext` после того, как запрос завершился; не захватывать его в singleton. Accessor безопасен только внутри запроса.
+
+            ## 5. Code review
+            Искать `AsyncLocal` в static/singleton, fire-and-forget без копии данных, `ConfigureAwait(false)` как «защиту» от EC (это про SyncContext, не про AsyncLocal).
+            """
+        ),
+        (
+            "Как устроены поколения GC, LOH и POH в .NET, и как pinned handles / LOH-фрагментация убивают latency сервиса? Что вы измерите перед тем как трогать GCSettings / Server GC?",
+            """
+            ## 1. Поколения
+            Gen0/1 — эфемерные; Gen2 — полный обход. Server GC: куча на логический CPU, выше throughput, хуже на маленьком контейнере.
+
+            ## 2. LOH / POH
+            Объекты ≥ ~85 КБ → LOH, собирается с Gen2. POH — для pinned (GC 5+), чтобы не держать LOH фрагментированным.
+
+            ## 3. Прод-симптомы
+            Пилы pause time, рост Gen2, LOH fragmentation, `GC.GetGCMemoryInfo()`. Pinned буферы сокетов без пула.
+
+            ## 4. Что не делать
+            Не выключать GC и не звать `GC.Collect` «на всякий случай». Сначала: аллокации на RPS (`dotnet-counters`, `dotMemory`/`PerfView`), `ArrayPool`/`IMemoryOwner`, `pipeline`/`Span`.
+
+            ```csharp
+            var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+            try { /* I/O */ }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
+            ```
+            """
+        ),
+        (
+            "Когда Span<T>/stackalloc оправданы в hot path, и какие ограничения ref struct ломают async, итераторы и поля классов? Как не устроить use-after-return буфера на стеке?",
+            """
+            ## 1. Зачем Span
+            Срез без копии: парсинг, UTF-8, SIMD. `stackalloc` — без кучи, но лимит стека и опасность побега ссылки.
+
+            ## 2. ref struct
+            `Span<T>` нельзя положить в поле класса, в async state machine, в `yield`, в массив. Поэтому `ReadOnlySequence<T>` / `IMemoryOwner<T>` на границе async.
+
+            ## 3. Ловушка
+            Возврат `Span` на `stackalloc` из метода — дыра. Держать span только в синхронном кадре.
+
+            ```csharp
+            int Sum(ReadOnlySpan<int> xs)
+            {
+                var s = 0;
+                foreach (var x in xs) s += x;
+                return s;
+            }
+            ```
+
+            ## 4. Code review
+            `stackalloc` в цикле на неограниченном размере, `MemoryMarshal` без проверки длины, смешение `Span` и async без копии в `Memory<T>`.
+            """
+        ),
+        (
+            "Как в EF Core отличить клиентскую фильтрацию от SQL, где N+1 и tracking съедают память, и когда compiled query / AsNoTrackingWithIdentityResolution оправданы? Приведите опасный LINQ, который «выглядит нормально».",
+            """
+            ## 1. IQueryable vs клиент
+            Всё, что не транслируется (произвольный метод C#, `DateTime.Now` неаккуратно, навигация после `ToList`) уезжает в память.
+
+            ## 2. N+1
+            Ленивые навигации или цикл `foreach` + `await query.Where(x => x.Id == id)` без `Include`/`Select` проекции.
+
+            ## 3. Tracking
+            Change tracker держит снимки; на read-only API — `AsNoTracking()`. Identity resolution нужен, если граф сущностей без трекинга, но с повторяющимися ключами.
+
+            ```csharp
+            // плохо: клиент + полная таблица
+            db.Orders.ToList().Where(o => IsActive(o));
+
+            // лучше: проекция + SQL
+            await db.Orders.AsNoTracking()
+                .Where(o => o.Status == Status.Active)
+                .Select(o => new OrderListItem(o.Id, o.Total))
+                .ToListAsync(ct);
+            ```
+
+            ## 4. Compiled query
+            Горячий путь с постоянной формой LINQ — снимает повторную трансляцию. Не для ад-хок фильтров с динамическим деревом.
+            """
+        ),
+        (
+            "Как спроектировать outbox (или inbox) вместо распределённой транзакции между БД и брокером? Какие идемпотентность, порядок, at-least-once и дедуп вы заложите, и почему двухфазный commit обычно хуже?",
+            """
+            ## 1. Проблема
+            `SaveChanges` + `Publish` не атомарны: сообщение без строки или строка без события.
+
+            ## 2. Outbox
+            В одной транзакции БД: бизнес-строка + запись outbox. Отдельный publisher читает outbox и шлёт в брокер, помечает sent.
+
+            ## 3. Гарантии
+            At-least-once → потребитель идемпотентен (inbox по message-id). Порядок не гарантирован между партициями. Retry с backoff, не бесконечный цикл яда.
+
+            ## 4. Почему не 2PC
+            DTC хрупкий, долгие блокировки, плохая облачная история. Outbox масштабируется обычной БД.
+
+            ## 5. Code review
+            «Fire-and-forget publish после SaveChanges», уникальный индекс на inbox, идемпотентный handler, корреляция `trace-id`.
+            """
+        ),
+        (
+            "Чем System.Threading.Channels отличается от BlockingCollection для backpressure между producer и consumer в .NET-сервисе? Когда BoundedChannelFullMode.Wait vs DropOldest, и как отмена и SingleReader влияют на throughput?",
+            """
+            ## 1. Channel
+            Асинхронный, без блокировки потока на `await Reader.ReadAsync`. `BlockingCollection` — синхронные `Take`/`Add`, ест worker thread.
+
+            ## 2. Backpressure
+            Bounded channel: producer ждёт (`Wait`), дропает (`DropOldest`/`DropWrite`) или кидает. Для телеметрии часто DropOldest; для платежей — Wait + лимит, иначе теряем деньги.
+
+            ## 3. Опции
+            `SingleReader`/`SingleWriter` снимают синхронизацию. `AllowSynchronousContinuations` — осторожно (реентрантность).
+
+            ```csharp
+            var ch = Channel.CreateBounded<Job>(new BoundedChannelOptions(256)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleReader = true
+            });
+            ```
+
+            ## 4. Отмена
+            Прокидывать `CancellationToken` в Read/Write, complete writer при shutdown, дочитать остаток или явно Drop.
+            """
+        ),
+        (
+            "Когда ValueTask оправдан вместо Task, какие инварианты (однократный await, GetResult, IValueTaskSource) ломают код, и как это связано с IValueTaskSource пулами на hot path сокетов?",
+            """
+            ## 1. Зачем
+            Снять аллокацию `Task` когда результат часто уже готов (кэш, completed I/O). Hot path Kestrel/Sockets.
+
+            ## 2. Инварианты
+            `ValueTask` нельзя await дважды, нельзя `.GetAwaiter().GetResult()` после await, нельзя забыть consume. После `AsTask()` исходный ValueTask больше не трогать.
+
+            ## 3. IValueTaskSource
+            Объект-источник переиспользуется пулом; повторное использование до завершения await — use-after-free логики.
+
+            ```csharp
+            ValueTask<int> ReadAsync() => _cache.TryGet(out var n)
+                ? new ValueTask<int>(n)
+                : new ValueTask<int>(LoadAsync());
+            ```
+
+            ## 4. Правило
+            Публичный API библиотеки — чаще `Task`. `ValueTask` — измеренный hot path. Не «оптимизировать всё».
+            """
+        )
     ];
 
     public async Task<IReadOnlyList<NicheDto>> GetNichesAsync(CancellationToken cancellationToken)
@@ -36,16 +231,12 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             query = query.Where(x => x.NicheId == nicheId);
         }
 
-        return await query
+        var rows = await query
             .OrderBy(x => x.Niche!.Name)
             .ThenBy(x => x.Text)
-            .Select(x => new BankQuestionDto(
-                x.Id,
-                x.NicheId,
-                x.Niche != null ? x.Niche.Name : x.NicheId,
-                x.Text,
-                x.ExpectedAnswer))
             .ToListAsync(cancellationToken);
+
+        return rows.Select(x => ToDto(x, x.Niche != null ? x.Niche.Name : x.NicheId)).ToList();
     }
 
     public async Task<QuestionShownDto> SelectQuestionAsync(
@@ -69,16 +260,30 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         Guid? sourceId = null;
         string? expected = null;
 
-        if (generated)
+        if (request.QuestionId is Guid questionId)
+        {
+            var picked = niche.Questions.FirstOrDefault(x => x.Id == questionId)
+                ?? throw new InvalidOperationException("Вопрос не найден в банке этой ниши.");
+            text = picked.Text;
+            sourceId = picked.Id;
+            expected = picked.ExpectedAnswer;
+        }
+        else if (generated)
         {
             var context = string.IsNullOrWhiteSpace(request.ContextQuestion)
                 ? PickRandom(niche.Questions).Text
                 : request.ContextQuestion.Trim();
             var result = await GenerateSimilarAsync(niche, context, cancellationToken);
             text = result.Text;
-            note = result.Note;
-            sourceId = result.SourceQuestionId;
-            expected = result.ExpectedAnswer;
+            expected = string.IsNullOrWhiteSpace(result.ExpectedAnswer)
+                ? "Эталон не был сгенерирован. Добавьте ответ в банке вопросов."
+                : result.ExpectedAnswer;
+            var saved = await EnsureBankQuestionAsync(niche, text, expected, cancellationToken);
+            sourceId = saved.Id;
+            expected = saved.ExpectedAnswer;
+            note = string.IsNullOrWhiteSpace(result.Note)
+                ? "Вопрос сохранён в банк."
+                : result.Note + " Вопрос сохранён в банк.";
         }
         else
         {
@@ -104,7 +309,70 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         db.Attempts.Add(attempt);
         await db.SaveChangesAsync(cancellationToken);
 
-        return new QuestionShownDto(attempt.Id, niche.Id, niche.Name, text, generated, note);
+        return new QuestionShownDto(attempt.Id, sourceId, niche.Id, niche.Name, text, generated, note);
+    }
+
+    public async Task<BankQuestionDto> CreateBankQuestionAsync(
+        BankQuestionWriteRequest request,
+        CancellationToken cancellationToken)
+    {
+        var text = RequireText(request.Text, "Текст вопроса не может быть пустым.");
+        var expected = RequireText(request.ExpectedAnswer, "Эталонный ответ не может быть пустым.");
+        var nicheId = string.IsNullOrWhiteSpace(request.NicheId) ? "csharp" : request.NicheId.Trim();
+        var niche = await db.Niches.FirstOrDefaultAsync(x => x.Id == nicheId, cancellationToken)
+            ?? throw new InvalidOperationException("Ниша не найдена.");
+
+        var duplicate = await FindBankQuestionAsync(nicheId, text, cancellationToken);
+        if (duplicate is not null)
+        {
+            throw new InvalidOperationException("Такой вопрос уже есть в банке.");
+        }
+
+        var question = new Question
+        {
+            Id = Guid.NewGuid(),
+            NicheId = niche.Id,
+            Text = text,
+            ExpectedAnswer = expected,
+            Keywords = ""
+        };
+        db.Questions.Add(question);
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Банк: добавлен вопрос {Id} ниша={Niche}", question.Id, niche.Id);
+        return ToDto(question, niche.Name);
+    }
+
+    public async Task<BankQuestionDto> UpdateBankQuestionAsync(
+        Guid id,
+        BankQuestionWriteRequest request,
+        CancellationToken cancellationToken)
+    {
+        var text = RequireText(request.Text, "Текст вопроса не может быть пустым.");
+        var expected = RequireText(request.ExpectedAnswer, "Эталонный ответ не может быть пустым.");
+        var question = await db.Questions.Include(x => x.Niche)
+            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? throw new InvalidOperationException("Вопрос не найден.");
+
+        var duplicate = await FindBankQuestionAsync(question.NicheId, text, cancellationToken);
+        if (duplicate is not null && duplicate.Id != id)
+        {
+            throw new InvalidOperationException("Такой вопрос уже есть в банке.");
+        }
+
+        question.Text = text;
+        question.ExpectedAnswer = expected;
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Банк: изменён вопрос {Id}", question.Id);
+        return ToDto(question, question.Niche?.Name ?? question.NicheId);
+    }
+
+    public async Task DeleteBankQuestionAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var question = await db.Questions.FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? throw new InvalidOperationException("Вопрос не найден.");
+        db.Questions.Remove(question);
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Банк: удалён вопрос {Id} ниша={Niche}", id, question.NicheId);
     }
 
     public async Task<VerdictDto> SubmitAnswerAsync(
@@ -165,7 +433,11 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             .Where(x => x.NicheId == niche.Id && x.WasGenerated)
             .Select(x => x.QuestionText)
             .ToListAsync(cancellationToken);
-        var usedSet = used.Select(Normalize).ToHashSet(StringComparer.Ordinal);
+        var bankTexts = await db.Questions.AsNoTracking()
+            .Where(x => x.NicheId == niche.Id)
+            .Select(x => x.Text)
+            .ToListAsync(cancellationToken);
+        var usedSet = used.Concat(bankTexts).Select(Normalize).ToHashSet(StringComparer.Ordinal);
 
         var diagnostics = llm.Diagnostics;
         logger.LogInformation(
@@ -182,7 +454,11 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         if (llm.IsConfigured)
         {
-            var generated = await TryGenerateWithLlmAsync(niche.Name, contextQuestion, used, cancellationToken);
+            var generated = await TryGenerateWithLlmAsync(
+                niche.Name,
+                contextQuestion,
+                used.Concat(bankTexts).ToList(),
+                cancellationToken);
             if (generated is not null && !usedSet.Contains(Normalize(generated.Value.Question)))
             {
                 logger.LogInformation("Новый вопрос: использован {Provider}, вопрос уникален.", diagnostics.ProviderName);
@@ -211,7 +487,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         if (fallback is null)
         {
             logger.LogWarning("Новый вопрос: запасные уникальные формулировки закончились.");
-            throw new InvalidOperationException("Все запасные «новые вопросы» уже были показаны. Снимите галочку «Новый вопрос» или очистите базу попыток.");
+            throw new InvalidOperationException("Все запасные «новые вопросы» уже были показаны. Выберите вопрос из списка или очистите банк.");
         }
 
         var note = llm.IsConfigured
@@ -233,11 +509,26 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         var raw = await llm.CompleteAsync(
             """
-            Ты — собеседующий по программированию. Отвечай ТОЛЬКО JSON без markdown:
-            {"question":"текст нового вопроса на русском","expectedAnswer":"краткий эталонный ответ на русском"}
-            Вопрос должен быть по той же теме и уровню, но не копией исходного и не повтором списка запрещённых.
+            Ты — Principal .NET interviewer. Уровень строго Senior/Staff, не Junior и не Middle-учебник.
+
+            Отвечай ТОЛЬКО JSON без обёртки:
+            {"question":"один новый вопрос на русском","expectedAnswer":"развёрнутый эталон на русском в Markdown"}
+
+            Вопрос обязан быть глубоким production-вопросом: runtime/CLR, GC, память, threading, async pitfalls, EF/SQL, архитектура сервисов, backpressure, диагностика (дампы, метрики), производительность, безопасность границ.
+            Кандидат должен разбирать trade-offs, failure modes и code review, а не давать определение из учебника.
+
+            ЗАПРЕЩЕНО:
+            - junior-определения («что такое class/struct/using/IDisposable», «перечислите ключевые слова»);
+            - пересказ школьного LINQ/OOP без внутренностей и продакшена;
+            - копировать или слегка перефразировать контекст, если он junior — подними ту же тему на Senior (внутренности, нагрузка, архитектура).
+
+            Эталон — длинный Markdown как подробный ответ ChatGPT:
+            - разделы ## 1. ... ## 6. ...
+            - абзацы, списки, таблицы
+            - примеры C# в блоках ```csharp
+            Не повторяй запрещённый список вопросов.
             """,
-            $"Ниша: {nicheName}. Похожий контекст: {contextQuestion}\n{avoid}",
+            $"Ниша: {nicheName}. Тема-ориентир (не копируй уровень, только направление): {contextQuestion}\n{avoid}",
             cancellationToken);
 
         if (string.IsNullOrWhiteSpace(raw))
@@ -259,6 +550,14 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         string contextQuestion,
         HashSet<string> usedNormalized)
     {
+        foreach (var item in SeniorFallbackQuestions.OrderBy(_ => Random.Shared.Next()))
+        {
+            if (!usedNormalized.Contains(Normalize(item.Text)))
+            {
+                return (item.Text, Guid.Empty, item.Expected);
+            }
+        }
+
         var ordered = bank
             .OrderByDescending(q => Similar(q.Text, contextQuestion))
             .ThenBy(_ => Random.Shared.Next())
@@ -289,8 +588,12 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         {
             var raw = await llm.CompleteAsync(
                 """
-                Ты — строгий, но справедливый экзаменатор. Отвечай ТОЛЬКО JSON без markdown:
-                {"status":"correct"|"partial"|"incorrect","text":"краткий разбор на русском"}
+                Ты — строгий экзаменатор уровня Senior/Staff .NET. Эталоны в банке — развёрнутые, со структурой, таблицами и кодом.
+                Оценивай как на senior-собеседовании: внутренности runtime, production failure modes, архитектура, диагностика, trade-offs.
+                Учебниковое определение без прода и внутренностей — максимум partial.
+                Короткий ответ без структуры — incorrect или partial.
+                Отвечай ТОЛЬКО JSON:
+                {"status":"correct"|"partial"|"incorrect","text":"разбор на русском; можно короткие абзацы"}
                 """,
                 $"Вопрос: {question}\nОтвет кандидата: {answer}",
                 cancellationToken);
@@ -448,6 +751,75 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         }
 
         return a.Contains(b) || b.Contains(a) ? 1 : 0;
+    }
+
+    private async Task<Question> EnsureBankQuestionAsync(
+        Niche niche,
+        string text,
+        string expected,
+        CancellationToken cancellationToken)
+    {
+        var existing = await FindBankQuestionAsync(niche.Id, text, cancellationToken);
+        if (existing is not null)
+        {
+            if (string.IsNullOrWhiteSpace(existing.ExpectedAnswer) && !string.IsNullOrWhiteSpace(expected))
+            {
+                existing.ExpectedAnswer = expected;
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            return existing;
+        }
+
+        var question = new Question
+        {
+            Id = Guid.NewGuid(),
+            NicheId = niche.Id,
+            Text = text.Trim(),
+            ExpectedAnswer = expected.Trim(),
+            Keywords = ""
+        };
+        db.Questions.Add(question);
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Банк: автосохранён сгенерированный вопрос {Id}", question.Id);
+        return question;
+    }
+
+    private async Task<Question?> FindBankQuestionAsync(
+        string nicheId,
+        string text,
+        CancellationToken cancellationToken)
+    {
+        var normalized = Normalize(text);
+        var candidates = await db.Questions
+            .Where(x => x.NicheId == nicheId)
+            .ToListAsync(cancellationToken);
+        return candidates.FirstOrDefault(x => Normalize(x.Text) == normalized);
+    }
+
+    private static BankQuestionDto ToDto(Question question, string nicheName) =>
+        new(question.Id, question.NicheId, nicheName, question.Text, question.ExpectedAnswer, ShortTitle(question.Text));
+
+    internal static string ShortTitle(string text)
+    {
+        var line = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var q = line.IndexOf('?');
+        if (q > 8 && q <= 96)
+        {
+            return line[..(q + 1)];
+        }
+
+        return line.Length <= 72 ? line : line[..69] + "...";
+    }
+
+    private static string RequireText(string? value, string error)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new InvalidOperationException(error);
+        }
+
+        return value.Trim();
     }
 
     private static Question PickRandom(IReadOnlyList<Question> questions) =>
