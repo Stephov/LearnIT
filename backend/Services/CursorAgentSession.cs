@@ -9,8 +9,9 @@ public sealed class CursorAgentSession
     private string? _runId;
     private string _phase = "idle";
     private string? _runStatus;
-    private int _budgetSeconds = 120;
+    private int _budgetSeconds = 18000;
     private DateTime _startedUtc = DateTime.UtcNow;
+    private int? _frozenElapsed;
 
     public string? AgentId
     {
@@ -77,6 +78,7 @@ public sealed class CursorAgentSession
             _startedUtc = DateTime.UtcNow;
             _phase = phase;
             _runStatus = null;
+            _frozenElapsed = null;
         }
     }
 
@@ -89,6 +91,19 @@ public sealed class CursorAgentSession
             {
                 _runStatus = runStatus;
             }
+
+            if (phase is "finished" or "timeout" or "error")
+            {
+                FreezeElapsedLocked();
+            }
+        }
+    }
+
+    public int FreezeElapsed()
+    {
+        lock (_gate)
+        {
+            return FreezeElapsedLocked();
         }
     }
 
@@ -96,7 +111,7 @@ public sealed class CursorAgentSession
     {
         lock (_gate)
         {
-            var elapsed = (int)Math.Max(0, (DateTime.UtcNow - _startedUtc).TotalSeconds);
+            var elapsed = _frozenElapsed ?? (int)Math.Max(0, (DateTime.UtcNow - _startedUtc).TotalSeconds);
             var remaining = Math.Max(0, _budgetSeconds - elapsed);
             return new LlmProgressDto(
                 _phase,
@@ -105,5 +120,11 @@ public sealed class CursorAgentSession
                 remaining,
                 elapsed);
         }
+    }
+
+    private int FreezeElapsedLocked()
+    {
+        _frozenElapsed ??= (int)Math.Max(0, (DateTime.UtcNow - _startedUtc).TotalSeconds);
+        return _frozenElapsed.Value;
     }
 }

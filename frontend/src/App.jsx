@@ -41,19 +41,30 @@ function progressLabel(progress) {
   } else if (progress.phase === "timeout") {
     phase = "Таймаут";
   } else if (progress.phase === "finished") {
-    phase = "Готово";
+    return `Готово за ${formatElapsed(progress.elapsedSeconds)}.`;
   } else if (progress.phase === "error") {
     phase = "Ошибка LLM";
   }
 
   const status = run && run !== "POLLING" ? run.toLowerCase() : progress.phase;
+  const elapsed = formatElapsed(progress.elapsedSeconds);
   const left = progress.remainingSeconds;
   const budget = progress.budgetSeconds;
   if (Number.isFinite(left) && Number.isFinite(budget) && budget > 0) {
-    return `${phase} (status: ${status}). Осталось ~${left} с из ${budget} с.`;
+    return `${phase} (status: ${status}). Прошло ${elapsed}. Осталось ~${left} с из ${budget} с.`;
   }
 
-  return `${phase} (status: ${status}).`;
+  return `${phase} (status: ${status}). Прошло ${elapsed}.`;
+}
+
+function formatElapsed(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s < 60) {
+    return `${s} с`;
+  }
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  return `${m} мин ${rest} с`;
 }
 
 export default function App() {
@@ -73,7 +84,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [statusHint, setStatusHint] = useState("");
   const [progress, setProgress] = useState(null);
-  const [pollSeconds, setPollSeconds] = useState(180);
+  const [pollSeconds, setPollSeconds] = useState(18000);
 
   const nicheName = useMemo(
     () => niches.find((n) => n.id === niche)?.name || "C#",
@@ -161,6 +172,26 @@ export default function App() {
     setExpected(null);
   }
 
+  async function finishLlmCall(keepElapsed) {
+    if (!keepElapsed) {
+      setBusy(false);
+      setStatusHint("");
+      setProgress(null);
+      return;
+    }
+    try {
+      const last = await getLlmProgress();
+      setProgress(last);
+      if (Number.isFinite(last?.elapsedSeconds)) {
+        setStatusHint(`Готово за ${formatElapsed(last.elapsedSeconds)}.`);
+      }
+    } catch {
+      /* last progress is best-effort */
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function loadQuestion({ generateNew = false, questionId = null } = {}) {
     setBusy(true);
     setError("");
@@ -184,9 +215,7 @@ export default function App() {
     } catch (err) {
       setError(err.message);
     } finally {
-      setBusy(false);
-      setStatusHint("");
-      setProgress(null);
+      await finishLlmCall(generateNew);
     }
   }
 
@@ -214,8 +243,7 @@ export default function App() {
     } catch (err) {
       setError(err.message);
     } finally {
-      setBusy(false);
-      setProgress(null);
+      await finishLlmCall(true);
     }
   }
 
@@ -286,9 +314,7 @@ export default function App() {
     } catch (err) {
       setError(err.message);
     } finally {
-      setBusy(false);
-      setStatusHint("");
-      setProgress(null);
+      await finishLlmCall(true);
     }
   }
 

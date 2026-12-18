@@ -107,7 +107,7 @@ Cloud Agents API умеет стартовать **без репозитория
 | `CURSOR_REPO_REF` | `Cursor:StartingRef` | ветка, по умолчанию `master` |
 | `CURSOR_MODEL` | `Cursor:Model` | id из `GET /v1/models`, иначе дефолт аккаунта |
 | `CURSOR_API_BASE_URL` | `Cursor:BaseUrl` | по умолчанию `https://api.cursor.com` |
-| `CURSOR_POLL_SECONDS` | `Cursor:PollSeconds` | лимит ожидания Cloud Agent, по умолчанию 180 с (45–300) |
+| `CURSOR_POLL_SECONDS` | `Cursor:PollSeconds` | лимит ожидания Cloud Agent, сейчас **18000 с** (45–86400) |
 
 Пример:
 
@@ -118,7 +118,7 @@ dotnet user-secrets set "Cursor:RepoUrl" "https://github.com/org/repo"
 
 Код: `backend\Services\CursorCloudAgentClient.cs` (HTTP `POST /v1/agents`, `POST /v1/agents/{id}/runs`, опрос `GET .../runs/{runId}`). RUNNING leftover не отменяется.
 
-Бюджет ожидания Cloud Agent по умолчанию **180 с** (`Cursor:PollSeconds` / `CURSOR_POLL_SECONDS`, 45–300). UI показывает фазу creating/running/polling и оставшиеся секунды. Если бюджет кончился, а run ещё `RUNNING`/`CREATING` — leftover **не** отменяется и не трактуется как «нет ключа»; повтор продолжает опрос. `409 agent_busy` тоже ждёт leftover, а не cancel.
+Бюджет ожидания Cloud Agent: **18000 с** (`Cursor:PollSeconds` / `CURSOR_POLL_SECONDS`, clamp 45–86400). UI показывает фазу creating/running/polling, прошедшее время и остаток бюджета. По завершении generate/grade/эталона — «Готово за N с» (то же в консоли: `Cursor CompleteAsync ended in Ns`). Если бюджет кончился, а run ещё `RUNNING`/`CREATING` — leftover **не** отменяется; повтор продолжает опрос.
 
 **Сгенерировать ответ** — только в режиме «Добавить вопрос», рядом с «Посмотреть ответ»: LLM пишет банк-глубинный Markdown (Что/Где/Когда, шесть разделов) и сохраняет в SQLite.
 
@@ -130,7 +130,7 @@ dotnet user-secrets set "Cursor:RepoUrl" "https://github.com/org/repo"
 
 - входящие API: `HTTP api METHOD /path -> status` (время, есть ли ключ LLM — имя переменной, не значение);
 - исходящие к Cursor/OpenAI: `HTTP out METHOD url body=…` и ответ `HTTP in METHOD url -> status body=…` (тело обрезано, Bearer/ключи вырезаны);
-- опрос агента: `Cursor poll status=RUNNING|FINISHED|…`; таймаут и `POST .../cancel`.
+- опрос агента: `Cursor poll status=RUNNING|FINISHED|… elapsed=…`; по завершении `Cursor run finished … elapsed=Ns` и `Cursor CompleteAsync ended in Ns`.
 
 Отдельно логируется, почему «Сгенерировать новый вопрос» пошёл в LLM или в запасной путь.
 

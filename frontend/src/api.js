@@ -57,7 +57,7 @@ export async function selectQuestion(nicheId, generateNew, contextQuestion, ques
   );
 }
 
-export async function generateExpected(nicheId, text, timeoutMs = 210000) {
+export async function generateExpected(nicheId, text, timeoutMs = 18025000) {
   return fetchWithTimeout(
     "/api/questions/generate-expected",
     {
@@ -70,7 +70,7 @@ export async function generateExpected(nicheId, text, timeoutMs = 210000) {
   );
 }
 
-export async function submitAnswer(attemptId, answer, timeoutMs = 150000) {
+export async function submitAnswer(attemptId, answer, timeoutMs = 18025000) {
   return fetchWithTimeout(
     `/api/attempts/${attemptId}/answer`,
     {

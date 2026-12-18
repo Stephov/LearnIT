@@ -117,10 +117,10 @@ public sealed class LlmSettings
             configuration["Cursor:PollSeconds"]);
         if (!int.TryParse(raw, out var poll))
         {
-            poll = 180;
+            poll = 60;
         }
 
-        return Math.Clamp(poll, 45, 300);
+        return Math.Clamp(poll, 45, 86400);
     }
 
     private static string? First(params string?[] values) =>

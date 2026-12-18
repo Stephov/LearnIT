@@ -156,6 +156,16 @@ public sealed class CursorCloudAgentClient(
             session.SetPhase("error");
             return null;
         }
+        finally
+        {
+            var snap = session.Snapshot();
+            var elapsed = session.FreezeElapsed();
+            logger.LogInformation(
+                "Cursor CompleteAsync ended in {Elapsed}s phase={Phase} status={Status}",
+                elapsed,
+                snap.Phase,
+                snap.RunStatus ?? "");
+        }
     }
 
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
@@ -165,9 +175,10 @@ public sealed class CursorCloudAgentClient(
         var status = string.IsNullOrWhiteSpace(snap.RunStatus) ? "RUNNING" : snap.RunStatus;
         session.SetPhase("timeout", status);
         logger.LogWarning(
-            "Cursor CompleteAsync poll budget {Seconds}s exhausted while status={Status}. Leaving leftover run active (not cancelling). CURSOR_API_KEY is present.",
+            "Cursor CompleteAsync poll budget {Seconds}s exhausted while status={Status} elapsed={Elapsed}s. Leaving leftover run active (not cancelling). CURSOR_API_KEY is present.",
             settings.CursorPollSeconds,
-            status);
+            status,
+            session.FreezeElapsed());
         throw new InvalidOperationException(
             $"Агент Cursor всё ещё {status} после {settings.CursorPollSeconds} с. Run не отменён. Подождите и нажмите ещё раз — опрос продолжится. Либо увеличьте CURSOR_POLL_SECONDS.");
     }
@@ -280,8 +291,12 @@ public sealed class CursorCloudAgentClient(
             if (status.Equals("FINISHED", StringComparison.OrdinalIgnoreCase))
             {
                 var result = ReadString(polled.Value.Body, "result") ?? ReadString(polled.Value.Body, "run", "result");
-                logger.LogInformation("Cursor run finished, resultLength={Length}", result?.Length ?? 0);
                 session.SetPhase("finished", "FINISHED");
+                var totalElapsed = session.FreezeElapsed();
+                logger.LogInformation(
+                    "Cursor run finished, resultLength={Length} elapsed={Elapsed}s",
+                    result?.Length ?? 0,
+                    totalElapsed);
                 return string.IsNullOrWhiteSpace(result) ? null : result;
             }
 
