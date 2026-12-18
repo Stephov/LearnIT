@@ -22,8 +22,7 @@ function verdictLabel(status) {
 
 export default function App() {
   const [niches, setNiches] = useState([]);
-  const [selectedNiche, setSelectedNiche] = useState(DEFAULT_NICHE);
-  const [appliedNiche, setAppliedNiche] = useState(DEFAULT_NICHE);
+  const [niche, setNiche] = useState(DEFAULT_NICHE);
   const [current, setCurrent] = useState(null);
   const [answer, setAnswer] = useState("");
   const [verdict, setVerdict] = useState(null);
@@ -38,9 +37,9 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [statusHint, setStatusHint] = useState("");
 
-  const appliedNicheName = useMemo(
-    () => niches.find((n) => n.id === appliedNiche)?.name || "C#",
-    [niches, appliedNiche]
+  const nicheName = useMemo(
+    () => niches.find((n) => n.id === niche)?.name || "C#",
+    [niches, niche]
   );
 
   const selectedBankId = current?.bankQuestionId || "";
@@ -50,24 +49,22 @@ export default function App() {
       .then((list) => {
         setNiches(list);
         if (list.some((n) => n.id === DEFAULT_NICHE)) {
-          setSelectedNiche(DEFAULT_NICHE);
-          setAppliedNiche(DEFAULT_NICHE);
+          setNiche(DEFAULT_NICHE);
         } else if (list[0]) {
-          setSelectedNiche(list[0].id);
-          setAppliedNiche(list[0].id);
+          setNiche(list[0].id);
         }
       })
       .catch((err) => setError(err.message));
   }, []);
 
   useEffect(() => {
-    getQuestionBank(appliedNiche)
+    getQuestionBank(niche)
       .then((list) => {
         setBank(list);
         setDrafts(draftsFromBank(list));
       })
       .catch((err) => setError(err.message));
-  }, [appliedNiche]);
+  }, [niche]);
 
   function draftsFromBank(list) {
     const next = {};
@@ -78,7 +75,7 @@ export default function App() {
   }
 
   async function reloadBank() {
-    const list = await getQuestionBank(appliedNiche);
+    const list = await getQuestionBank(niche);
     setBank(list);
     setDrafts(draftsFromBank(list));
     return list;
@@ -101,7 +98,7 @@ export default function App() {
     resetAttemptFields();
     try {
       const question = await selectQuestion(
-        appliedNiche,
+        niche,
         generateNew,
         current?.text,
         questionId
@@ -117,8 +114,11 @@ export default function App() {
     }
   }
 
-  async function onChooseNiche() {
-    setAppliedNiche(selectedNiche);
+  function onNicheChange(id) {
+    if (id === niche) {
+      return;
+    }
+    setNiche(id);
     setError("");
     setCurrent(null);
     resetAttemptFields();
@@ -194,12 +194,12 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
-      const created = await createBankQuestion(appliedNiche, addQuestion.trim(), addExpected.trim());
+      const created = await createBankQuestion(niche, addQuestion.trim(), addExpected.trim());
       setAddMode(false);
       setAddQuestion("");
       setAddExpected("");
       resetAttemptFields();
-      const question = await selectQuestion(appliedNiche, false, null, created.id);
+      const question = await selectQuestion(niche, false, null, created.id);
       setCurrent(question);
       await reloadBank();
     } catch (err) {
@@ -279,19 +279,17 @@ export default function App() {
           <label className="field">
             <span>Ниша</span>
             <select
-              value={selectedNiche}
-              onChange={(e) => setSelectedNiche(e.target.value)}
+              value={niche}
+              onChange={(e) => onNicheChange(e.target.value)}
+              disabled={busy}
             >
-              {(niches.length ? niches : [{ id: DEFAULT_NICHE, name: "C#" }]).map((niche) => (
-                <option key={niche.id} value={niche.id}>
-                  {niche.name}
+              {(niches.length ? niches : [{ id: DEFAULT_NICHE, name: "C#" }]).map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
                 </option>
               ))}
             </select>
           </label>
-          <button type="button" onClick={onChooseNiche} disabled={busy}>
-            Выбрать нишу
-          </button>
           <button type="button" className="primary" onClick={() => loadQuestion()} disabled={busy || addMode}>
             Случайный вопрос
           </button>
@@ -323,7 +321,7 @@ export default function App() {
           </button>
         </div>
         <p className="hint">
-          Текущая ниша: <strong>{appliedNicheName}</strong>. Сгенерированный вопрос сразу попадает в банк.
+          Ниша: <strong>{nicheName}</strong>. Сгенерированный вопрос сразу попадает в банк.
         </p>
         {statusHint ? <p className="hint">{statusHint}</p> : null}
       </section>
