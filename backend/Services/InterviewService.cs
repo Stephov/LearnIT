@@ -454,11 +454,19 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         if (llm.IsConfigured)
         {
-            var generated = await TryGenerateWithLlmAsync(
-                niche.Name,
-                contextQuestion,
-                used.Concat(bankTexts).ToList(),
-                cancellationToken);
+            (string Question, string Expected)? generated = null;
+            try
+            {
+                generated = await TryGenerateWithLlmAsync(
+                    niche.Name,
+                    contextQuestion,
+                    used.Concat(bankTexts).ToList(),
+                    cancellationToken);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Новый вопрос: LLM отменён по таймауту, переход к запасному списку.");
+            }
             if (generated is not null && !usedSet.Contains(Normalize(generated.Value.Question)))
             {
                 logger.LogInformation("Новый вопрос: использован {Provider}, вопрос уникален.", diagnostics.ProviderName);
@@ -474,7 +482,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             }
             else
             {
-                logger.LogWarning("Новый вопрос: LLM не вернул вопрос (ошибка вызова или пустой ответ). Запасной путь.");
+                logger.LogWarning("Новый вопрос: LLM не вернул вопрос (ошибка, таймаут или пустой ответ). Запасной путь.");
             }
         }
         else
@@ -491,7 +499,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         }
 
         var note = llm.IsConfigured
-            ? $"{diagnostics.ProviderName} не дал новый уникальный вопрос. Показан запасной вопрос в том же контексте."
+            ? $"{diagnostics.ProviderName} не успел или не дал уникальный вопрос за отведённое время (незавершённый run отменяется). Показан запасной вопрос."
             : "Ключ API не задан (CURSOR_API_KEY, OPENAI_API_KEY или LEARNIT_LLM_API_KEY). LLM не вызывался. Показан запасной вопрос в том же контексте.";
         logger.LogInformation("Новый вопрос: запасной шаблон, sourceQuestionId={SourceId}", fallback.Value.SourceId);
         return (fallback.Value.Text, note, fallback.Value.SourceId, fallback.Value.Expected);
@@ -509,23 +517,30 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         var raw = await llm.CompleteAsync(
             """
-            Ты — Principal .NET interviewer. Уровень строго Senior/Staff, не Junior и не Middle-учебник.
+            Ты — Principal .NET interviewer. Уровень Senior/Staff. Язык: технический русский, без лозунгов.
 
             Отвечай ТОЛЬКО JSON без обёртки:
-            {"question":"один новый вопрос на русском","expectedAnswer":"развёрнутый эталон на русском в Markdown"}
+            {"question":"один новый вопрос на русском","expectedAnswer":"полный эталон Markdown"}
 
-            Вопрос обязан быть глубоким production-вопросом: runtime/CLR, GC, память, threading, async pitfalls, EF/SQL, архитектура сервисов, backpressure, диагностика (дампы, метрики), производительность, безопасность границ.
-            Кандидат должен разбирать trade-offs, failure modes и code review, а не давать определение из учебника.
+            question без expectedAnswer НЕДОПУСТИМ. expectedAnswer обязателен и должен быть таким же подробным, как эталоны банка (LinqDeferredAnswer.md и остальные Data/*.md).
+
+            Структура expectedAnswer строго:
+            1) Сразу после заголовка три абзаца:
+               **Что.** механизм / тип / контракт (не метафора).
+               **Где.** процесс, куча/стек/куча поколений, SQL, kernel, поток.
+               **Когда.** момент исполнения или критерий применения.
+            2) Затем полные разделы ## 1. … ## 6. (не меньше шести).
+            3) Минимум одна таблица Markdown и минимум один блок ```csharp с компилируемым фрагментом.
+            4) Инварианты, failure modes, аллокации/потоки/SQL vs CLR — не краткий абзац.
+            5) Объём: длинный Markdown (тысячи символов), сопоставимый с банком. Не «краткий ответ», не список тезисов без кода.
+
+            Вопрос — production: CLR/runtime, GC, память, threading, async, EF/SQL, границы сервисов, backpressure, дампы/метрики.
 
             ЗАПРЕЩЕНО:
-            - junior-определения («что такое class/struct/using/IDisposable», «перечислите ключевые слова»);
-            - пересказ школьного LINQ/OOP без внутренностей и продакшена;
-            - копировать или слегка перефразировать контекст, если он junior — подними ту же тему на Senior (внутренности, нагрузка, архитектура).
-
-            Эталон — длинный Markdown как подробный ответ ChatGPT:
-            - разделы ## 1. ... ## 6. ...
-            - абзацы, списки, таблицы
-            - примеры C# в блоках ```csharp
+            - пустой или короткий expectedAnswer;
+            - junior-словари («что такое class», «перечислите ключевые слова»);
+            - лозунги («важно помнить», «на senior-уровне ждут»);
+            - копировать junior-контекст — подними тему.
             Не повторяй запрещённый список вопросов.
             """,
             $"Ниша: {nicheName}. Тема-ориентир (не копируй уровень, только направление): {contextQuestion}\n{avoid}",
@@ -538,11 +553,17 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         if (TryParseGenerated(raw, out var parsed))
         {
-            return parsed;
+            if (IsBankDepthExpected(parsed.Expected))
+            {
+                return parsed;
+            }
+
+            logger.LogWarning(
+                "Новый вопрос: эталон LLM не дотягивает до банка (expectedLength={Length}), ответ отброшен.",
+                parsed.Expected.Length);
         }
 
-        var text = raw.Trim().Trim('"');
-        return string.IsNullOrWhiteSpace(text) ? null : (text, "");
+        return null;
     }
 
     private static (string Text, Guid SourceId, string Expected)? BuildUniqueFallback(
@@ -588,12 +609,12 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         {
             var raw = await llm.CompleteAsync(
                 """
-                Ты — строгий экзаменатор уровня Senior/Staff .NET. Эталоны в банке — развёрнутые, со структурой, таблицами и кодом.
-                Оценивай как на senior-собеседовании: внутренности runtime, production failure modes, архитектура, диагностика, trade-offs.
-                Учебниковое определение без прода и внутренностей — максимум partial.
-                Короткий ответ без структуры — incorrect или partial.
+                Ты — экзаменатор Senior/Staff .NET. Эталоны банка начинаются с Что/Где/Когда, затем механизмы, таблицы, код.
+                Сначала проверь тезис: точные определения (механизм, место в runtime/процессе, момент исполнения). Без что/где/когда — не выше partial.
+                Лозунги без терминов CLR/API — incorrect или partial.
+                Дальше: инварианты, failure modes, аллокации, потоки, SQL vs CLR.
                 Отвечай ТОЛЬКО JSON:
-                {"status":"correct"|"partial"|"incorrect","text":"разбор на русском; можно короткие абзацы"}
+                {"status":"correct"|"partial"|"incorrect","text":"технический разбор на русском; без лозунгов"}
                 """,
                 $"Вопрос: {question}\nОтвет кандидата: {answer}",
                 cancellationToken);
@@ -703,12 +724,12 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             var expected = doc.RootElement.TryGetProperty("expectedAnswer", out var expectedEl)
                 ? expectedEl.GetString()?.Trim()
                 : "";
-            if (string.IsNullOrWhiteSpace(question))
+            if (string.IsNullOrWhiteSpace(question) || string.IsNullOrWhiteSpace(expected))
             {
                 return false;
             }
 
-            result = (question, expected ?? "");
+            result = (question, expected);
             return true;
         }
         catch (JsonException)
@@ -734,6 +755,22 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         }
 
         return trimmed;
+    }
+
+    internal static bool IsBankDepthExpected(string expected)
+    {
+        if (string.IsNullOrWhiteSpace(expected) || expected.Length < 800)
+        {
+            return false;
+        }
+
+        var hasThesis =
+            expected.Contains("**Что.", StringComparison.Ordinal)
+            && expected.Contains("**Где.", StringComparison.Ordinal)
+            && expected.Contains("**Когда.", StringComparison.Ordinal);
+        var headings = Regex.Matches(expected, @"^##\s+", RegexOptions.Multiline).Count;
+        var hasCsharp = expected.Contains("```csharp", StringComparison.Ordinal);
+        return hasThesis && headings >= 6 && hasCsharp;
     }
 
     private static string TrimQuestion(string text) => text.Trim().TrimEnd('?').Trim();

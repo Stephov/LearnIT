@@ -18,7 +18,7 @@ public sealed class RequestLoggingMiddleware(RequestDelegate next, ILogger<Reque
             await next(context);
             started.Stop();
             logger.LogInformation(
-                "HTTP {Method} {Path}{Query} -> {Status} in {ElapsedMs}ms llmKeyPresent={LlmKeyPresent} keySource={KeySource}",
+                "HTTP api {Method} {Path}{Query} -> {Status} in {ElapsedMs}ms llmKeyPresent={LlmKeyPresent} keySource={KeySource}",
                 method,
                 path,
                 context.Request.QueryString.HasValue ? context.Request.QueryString.Value : "",

@@ -106,8 +106,21 @@ public sealed class LlmSettings
                 Environment.GetEnvironmentVariable("OPENAI_MODEL"),
                 Environment.GetEnvironmentVariable("LEARNIT_LLM_MODEL"),
                 configuration["Llm:Model"]) ?? "gpt-4o-mini",
-            CursorPollSeconds = int.TryParse(configuration["Cursor:PollSeconds"], out var poll) ? poll : 120
+            CursorPollSeconds = ReadPollSeconds(configuration)
         };
+    }
+
+    private static int ReadPollSeconds(IConfiguration configuration)
+    {
+        var raw = First(
+            Environment.GetEnvironmentVariable("CURSOR_POLL_SECONDS"),
+            configuration["Cursor:PollSeconds"]);
+        if (!int.TryParse(raw, out var poll))
+        {
+            poll = 25;
+        }
+
+        return Math.Clamp(poll, 8, 45);
     }
 
     private static string? First(params string?[] values) =>

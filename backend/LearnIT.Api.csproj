@@ -14,7 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Update="Data\LinqDeferredAnswer.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Data\*.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

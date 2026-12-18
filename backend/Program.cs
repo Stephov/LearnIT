@@ -17,15 +17,16 @@ builder.Services.AddSingleton<CursorAgentSession>();
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite($"Data Source={dbPath}"));
 
+builder.Services.AddTransient<OutboundHttpLoggingHandler>();
 builder.Services.AddHttpClient<CursorCloudAgentClient>(client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(60);
+    client.Timeout = TimeSpan.FromSeconds(15);
     client.BaseAddress = new Uri(llmSettings.CursorBaseUrl.TrimEnd('/') + "/");
-});
+}).AddHttpMessageHandler<OutboundHttpLoggingHandler>();
 builder.Services.AddHttpClient<OpenAiCompatibleLlmClient>(client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(45);
-});
+    client.Timeout = TimeSpan.FromSeconds(20);
+}).AddHttpMessageHandler<OutboundHttpLoggingHandler>();
 builder.Services.AddScoped<ILlmClient, CompositeLlmClient>();
 builder.Services.AddScoped<InterviewService>();
 

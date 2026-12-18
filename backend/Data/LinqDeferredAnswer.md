@@ -1,182 +1,137 @@
 # Отложенное выполнение LINQ (deferred execution)
 
-LINQ почти никогда не «бежит» в момент, когда вы написали запрос. Он **описывает**, *что* нужно получить. Само чтение данных случается позже — когда результат **материализуют**. Это и есть deferred execution.
+**Что.** Операторы LINQ, возвращающие `IEnumerable<T>` или `IQueryable<T>` (`Where`, `Select`, `Skip`, `Take`, `OrderBy`, …), строят объект-конвейер. Они не читают источник и не выделяют результирующую коллекцию в момент записи выражения.
 
-Ниже — развёрнутый разбор, как на собеседовании и в code review.
+**Где.** Конвейер живёт в памяти процесса: LINQ to Objects — цепочка итераторов/`Func`; LINQ to Entities / `IQueryable` — дерево `Expression`, которое провайдер (EF) может транслировать в SQL. Данные остаются в источнике (`List<T>`, курсор БД), пока конвейер не начнут перечислять.
 
-## 1. Что это такое
+**Когда.** Исполнение начинается при enumeration: `GetEnumerator()` / `MoveNext()`. Триггеры: `foreach`, `ToList`/`ToArray`/`ToDictionary`, `Count`/`Any`/`First`/`Single`/`Sum`. Операторы, возвращающие скаляр или уже построенную коллекцию, **immediate**: они запускают конвейер в том же вызове.
 
-**Deferred execution** значит: выражение LINQ строит *pipeline* (цепочку операторов), а не сразу считает коллекцию.
+## 1. Конвейер vs коллекция
 
 ```csharp
 var numbers = new List<int> { 1, 2, 3, 4, 5 };
 
-// Здесь ещё НИЧЕГО не фильтруется и не выделяется новый список
 IEnumerable<int> query = numbers
     .Where(n => n % 2 == 0)
     .Select(n => n * 10);
 ```
 
-`query` — это объект-запрос. Пока никто не начал его перечислять, предикат `n % 2 == 0` не вызывался.
+`query` — не `List<int>`. Предикат `n % 2 == 0` не вызывался.
 
-Имеет смысл думать так:
-
-| Когда пишете | Что происходит |
+| Запись | Эффект |
 |---|---|
-| `Where` / `Select` / `Skip` / `Take` | Сохраняется описание шагов |
-| `foreach`, `ToList()`, `Count()`, `First()` | Шаги реально выполняются |
+| `Where` / `Select` / `Skip` / `Take` | сохранить шаг конвейера |
+| `foreach`, `ToList()`, `Count()`, `First()` | выполнить шаги |
 
-Отложенность относится к операторам, которые возвращают `IEnumerable<T>` / `IQueryable<T>`. Операторы, которые возвращают **готовое значение** (`int`, `List<T>`, `bool`…), выполняются **сразу**.
+Отложенность относится только к операторам с возвращаемым типом последовательность. `int`, `List<T>`, `bool` — immediate.
 
-## 2. Когда запрос выполняется фактически
-
-Запрос «просыпается» в момент **enumeration** — когда у последовательности вызывают `GetEnumerator()` / `MoveNext()`.
-
-Типичные триггеры:
-
-1. `foreach`
-2. Материализация: `ToList()`, `ToArray()`, `ToDictionary()`, `ToHashSet()`
-3. Агрегаты и элементы: `Count()`, `Any()`, `First()`, `Single()`, `Sum()`, `Max()`, `Average()`
-4. Явный enumerator: `.GetEnumerator()`, LINQ-to-Objects внутри `new List<T>(query)`
+## 2. Момент enumeration
 
 ```csharp
 var source = new List<int> { 1, 2, 3, 4, 5 };
 var query = source.Where(n => n > 2);
 
-Console.WriteLine("запрос построен"); // фильтрации ещё нет
+Console.WriteLine("построен"); // Where ещё не бежал
 
-foreach (var n in query)              // ВОТ ЗДЕСЬ Where начинает работать
+foreach (var n in query)       // GetEnumerator + MoveNext
 {
-    Console.WriteLine(n);             // 3, 4, 5
+    Console.WriteLine(n);      // 3, 4, 5
 }
 
-var list = query.ToList();            // выполняется ЕЩЁ РАЗ
+var list = query.ToList();     // второй полный проход
 ```
 
-Важно: **каждый** проход по `query` может выполнить операторы заново. Это не кэш, пока вы сами не материализовали результат.
+Каждый проход по тому же `IEnumerable` заново читает источник, пока результат не материализовали.
 
-## 3. Deferred vs immediate — таблица операторов
+## 3. Deferred vs immediate
 
-| Оператор | Тип выполнения | Возвращает | Когда считает |
+| Оператор | Класс | Возвращает | Когда считает |
 |---|---|---|---|
 | `Where`, `Select`, `SelectMany` | deferred | `IEnumerable<T>` | при перечислении |
 | `Skip`, `Take`, `OrderBy`, `GroupBy` | deferred | последовательность | при перечислении |
 | `Join`, `GroupJoin`, `Distinct` | deferred | последовательность | при перечислении |
-| `ToList`, `ToArray`, `ToDictionary` | **immediate** | коллекция | сразу |
-| `Count`, `Any`, `All` | **immediate** | скаляр | сразу |
-| `First`, `FirstOrDefault`, `Single` | **immediate** | элемент | сразу |
-| `Sum`, `Average`, `Min`, `Max`, `Aggregate` | **immediate** | скаляр | сразу |
+| `ToList`, `ToArray`, `ToDictionary` | immediate | коллекция | сразу |
+| `Count`, `Any`, `All` | immediate | скаляр | сразу |
+| `First`, `FirstOrDefault`, `Single` | immediate | элемент | сразу |
+| `Sum`, `Average`, `Min`, `Max`, `Aggregate` | immediate | скаляр | сразу |
 
-`GroupBy` в LINQ to Objects отложен, но при первом перечислении обычно **буферизует** все группы в память. `OrderBy` тоже отложен, а сортировка случается при первом `MoveNext()`.
+`GroupBy` / `OrderBy` в LINQ to Objects отложены, но при первом `MoveNext()` буферизуют.
 
 ```csharp
 var q = people.Where(p => p.Age >= 18).OrderBy(p => p.Name);
-// ни фильтра, ни сортировки ещё нет
-
-var adults = q.ToList();
-// один проход: фильтр + сортировка + копия в List
+var adults = q.ToList(); // один проход: фильтр + сортировка + List
 ```
 
-## 4. Примеры на C#: «живые» данные и повторный проход
+## 4. Живой источник и повтор
 
-### 4.1. Запрос видит изменения источника
-
-Пока вы не сделали `ToList()`, запрос смотрит на **текущее** состояние коллекции.
+### 4.1. Изменение источника до материализации
 
 ```csharp
 var numbers = new List<int> { 1, 2, 3 };
 var query = numbers.Where(n => n > 1);
-
 numbers.Add(4);
-
-Console.WriteLine(string.Join(", ", query)); // 2, 3, 4  — четвёрка уже внутри
+Console.WriteLine(string.Join(", ", query)); // 2, 3, 4
 ```
 
-Это удобно (данные всегда свежие) и опасно (неожиданный повторный I/O или другой набор строк).
+Конвейер читает текущее состояние `numbers`.
 
-### 4.2. Двойное перечисление
+### 4.2. Два enumeration = два выполнения
 
 ```csharp
-IEnumerable<int> query = GetNumbersFromDb()  // допустим, каждый раз ходит в БД
-    .Where(n => n > 0);
-
-var count = query.Count();   // запрос №1
-var list  = query.ToList();  // запрос №2
+IEnumerable<int> query = GetNumbersFromDb().Where(n => n > 0);
+var count = query.Count();  // выполнение 1 (часто отдельный SQL)
+var list  = query.ToList(); // выполнение 2
 ```
 
-Два выполнения. Если это `IQueryable` к SQL, часто будет **два** SQL-запроса.
-
-Правильный паттерн — материализовать один раз:
+Фиксация снимка:
 
 ```csharp
-var list = GetNumbersFromDb()
-    .Where(n => n > 0)
-    .ToList();          // один round-trip
-
-var count = list.Count; // уже в памяти
+var list = GetNumbersFromDb().Where(n => n > 0).ToList();
+var count = list.Count;
 ```
 
-### 4.3. Side effects внутри лямбд
+### 4.3. Побочные эффекты в лямбдах
 
 ```csharp
 int calls = 0;
-var query = Enumerable.Range(1, 3).Select(n =>
-{
-    calls++;
-    return n * n;
-});
-
+var query = Enumerable.Range(1, 3).Select(n => { calls++; return n * n; });
 _ = query.ToList();
 _ = query.ToList();
-Console.WriteLine(calls); // 6, не 3
+Console.WriteLine(calls); // 6
 ```
 
-Лямбда — часть pipeline. Сколько раз перечислили, столько раз вызвали.
+Лямбда — часть конвейера; число вызовов = число проходов × число элементов.
 
-## 5. IEnumerable vs IQueryable: где выполняется код
-
-Это частый follow-up на собеседовании.
+## 5. IEnumerable vs IQueryable
 
 | | `IEnumerable<T>` | `IQueryable<T>` |
 |---|---|---|
-| Где бежит | в памяти CLR (делегаты) | как дерево выражений, часто → SQL |
-| Когда | при enumeration | при enumeration / материализации провайдером |
-| Опасность | повторный проход по уже загруженным данным | случайно вызвать клиентскую фильтрацию (`ToList` слишком рано) |
+| Представление | делегаты / итераторы | `Expression` |
+| Место исполнения | CLR | провайдер (часто SQL) |
+| Старт | enumeration | enumeration / материализация провайдером |
 
 ```csharp
-IQueryable<User> users = db.Users.Where(u => u.IsActive); // SQL ещё нет
-var page = users.Skip(20).Take(10).ToList();              // один SQL с WHERE + OFFSET/FETCH
+IQueryable<User> users = db.Users.Where(u => u.IsActive); // SQL нет
+var page = users.Skip(20).Take(10).ToList();              // один SQL
 
-var bad = db.Users.ToList().Where(u => u.IsActive);       // выгрузили всю таблицу, потом фильтр в памяти
+var bad = db.Users.ToList().Where(u => u.IsActive);       // вся таблица, фильтр в CLR
 ```
 
-`AsEnumerable()` намеренно «обрывает» `IQueryable` и дальше всё идёт как LINQ to Objects.
+`AsEnumerable()` обрывает `IQueryable`: дальше LINQ to Objects.
 
-## 6. Практика, ловушки, что отвечать на собеседовании
+## 6. Инварианты
 
-**Запомнить:**
-
-1. Deferred = «построили запрос, ещё не выполнили».
-2. Выполнение = enumeration (`foreach` / `ToList` / `Count` / `First`…).
-3. Повторный `foreach` по тому же `IEnumerable` может выполнить работу **снова**.
-4. Для стабильного снимка — `ToList()` / `ToArray()` в осмысленной точке.
-5. Не кладите побочные эффекты (логи, HTTP, счётчики) в `Select`/`Where` отложенного запроса.
-6. В EF / SQL не вызывайте `ToList()` до фильтров, которые должны уйти в базу.
-
-Короткий эталон для интервьюера:
-
-> Большинство LINQ-операторов отложены: они возвращают объект запроса. Фактическое выполнение начинается при перечислении — `foreach`, `ToList`, `Count`, `First` и т.д. Immediate-операторы (`ToList`, `Count`, `First`…) запускают pipeline сразу. Один и тот же deferred-запрос можно выполнить несколько раз, и каждый раз источник читается заново; поэтому для снимка данных его материализуют.
-
-Мини-чеклист code review:
+1. Deferred = конвейер построен, источник не читался.
+2. Старт = enumeration (`foreach` / `ToList` / `Count` / `First`).
+3. Повторный проход по deferred-запросу повторяет работу.
+4. Снимок = `ToList`/`ToArray` в точке, где набор должен замереть.
+5. Не вставлять I/O и счётчики в `Select`/`Where` отложенного конвейера.
+6. В EF не вызывать `ToList` до фильтров, которые должны уйти в SQL.
 
 ```csharp
-// плохо: два enumeration
 if (items.Any())
-    return items.ToList();
+    return items.ToList(); // два enumeration
 
-// лучше
 var materialized = items.ToList();
-if (materialized.Count == 0)
-    return materialized;
 return materialized;
 ```

@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using LearnIT.Api.Logging;
 
 namespace LearnIT.Api.Services;
 
@@ -79,7 +80,7 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient
             _logger.LogWarning(
                 "OpenAI-compatible request failed: HTTP {Status} body={Body}",
                 (int)response.StatusCode,
-                Truncate(body));
+                HttpLogSanitizer.Truncate(HttpLogSanitizer.StripSecrets(body)));
             return null;
         }
 
@@ -101,6 +102,4 @@ public sealed class OpenAiCompatibleLlmClient : ILlmClient
 
     private static string TrimSlash(string value) => value.TrimEnd('/');
 
-    private static string Truncate(string value) =>
-        value.Length <= 400 ? value : value[..400];
 }

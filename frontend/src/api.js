@@ -13,18 +13,35 @@ export async function getNiches() {
 }
 
 export async function selectQuestion(nicheId, generateNew, contextQuestion, questionId) {
-  return readJson(
-    await fetch("/api/questions/select", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        nicheId,
-        generateNew: Boolean(generateNew),
-        contextQuestion: contextQuestion || null,
-        questionId: questionId || null
+  const timeoutMs = generateNew ? 40000 : 15000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await readJson(
+      await fetch("/api/questions/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          nicheId,
+          generateNew: Boolean(generateNew),
+          contextQuestion: contextQuestion || null,
+          questionId: questionId || null
+        })
       })
-    })
-  );
+    );
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error(
+        generateNew
+          ? "Генерация слишком долгая. Незавершённый агент будет отменён — попробуйте ещё раз."
+          : "Запрос слишком долгий. Попробуйте ещё раз."
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function submitAnswer(attemptId, answer) {

@@ -36,6 +36,7 @@ export default function App() {
   const [addExpected, setAddExpected] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [statusHint, setStatusHint] = useState("");
 
   const appliedNicheName = useMemo(
     () => niches.find((n) => n.id === appliedNiche)?.name || "C#",
@@ -92,6 +93,11 @@ export default function App() {
   async function loadQuestion({ generateNew = false, questionId = null } = {}) {
     setBusy(true);
     setError("");
+    setStatusHint(
+      generateNew
+        ? "Генерация через LLM (лимит ~25 с). Если агент не успеет — покажем запасной senior-вопрос, leftover run отменим."
+        : ""
+    );
     resetAttemptFields();
     try {
       const question = await selectQuestion(
@@ -107,6 +113,7 @@ export default function App() {
       setError(err.message);
     } finally {
       setBusy(false);
+      setStatusHint("");
     }
   }
 
@@ -318,6 +325,7 @@ export default function App() {
         <p className="hint">
           Текущая ниша: <strong>{appliedNicheName}</strong>. Сгенерированный вопрос сразу попадает в банк.
         </p>
+        {statusHint ? <p className="hint">{statusHint}</p> : null}
       </section>
 
       {error ? <div className="banner error">{error}</div> : null}
