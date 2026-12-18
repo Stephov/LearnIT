@@ -63,15 +63,13 @@ Vite проксирует `/api` на бэкенд `5088`.
 
 В нише C# сейчас 12 собеседовательных вопросов. После смены **текста** вопроса (не эталона) удалите `backend\App_Data\learnit.db` или поправьте формулировку вручную — матч идёт по точному тексту.
 
-## Cursor Cloud Agents (`CURSOR_API_KEY`)
+## Cursor Agent CLI (`CURSOR_API_KEY`)
 
-«Сгенерировать новый вопрос» и оценка «Ответить» идут в **Cursor Cloud Agents API** (`https://api.cursor.com/v1/agents`), если задан ключ сервиса. OpenAI **не нужен**, когда есть Cursor.
+«Сгенерировать новый вопрос», «Сгенерировать ответ» и оценка «Ответить» идут в **локальный Cursor Agent CLI** (`cursor-agent -p --mode ask`), не в Cloud Agents `POST /v1/agents`. `--mode ask` — только чтение, без правок репозитория. OpenAI **не нужен**, когда есть `CURSOR_API_KEY`.
 
-Ключ **не коммитить**. Вставить его только локально, не в чат.
+Ключ **не коммитить**. В argv CLI он **не** передаётся — только env процесса.
 
 ### Как задать ключ на Windows (рекомендуется user-secrets)
-
-В PowerShell, ключ вставляете только у себя на машине:
 
 ```powershell
 cd D:\Step\Programs\_WEB\LearnIT\backend
@@ -79,64 +77,39 @@ dotnet user-secrets init
 dotnet user-secrets set "Cursor:ApiKey" "вставьте-ключ-сюда"
 ```
 
-`UserSecretsId` уже есть в `LearnIT.Api.csproj`. Секреты лежат вне репозитория:
+`UserSecretsId` уже есть в `LearnIT.Api.csproj`. Секреты:
 
 `%APPDATA%\Microsoft\UserSecrets\a7f3c8e1-6b24-4d9e-9f11-2c4e6a8b0d12\secrets.json`
 
-В Visual Studio: правый клик по проекту `LearnIT.Api` → **Manage User Secrets** → тот же `Cursor:ApiKey`.
+CLI по умолчанию: `%LOCALAPPDATA%\cursor-agent\cursor-agent.cmd`. Workspace — корень репозитория LearnIT. Таймаут **18000 с** (`Cursor:PollSeconds`).
 
-Проверка без печати ключа: `dotnet user-secrets list` (значение будет видно у вас локально) или после запуска `GET http://localhost:5088/api/health` — поле `cursorApiKeyPresent: true`, `llmKeySource: CURSOR_API_KEY`.
-
-Не кладите настоящий ключ в `launchSettings.json` (файл в git). Пустой `CURSOR_API_KEY` в launch profile **затирает** user-secrets с тем же именем, поэтому в репозитории его нет. Если очень нужно через профиль VS, добавьте переменную только в локальном профиле и не коммитьте:
-
-```json
-"CURSOR_API_KEY": "вставьте-ключ-сюда"
-```
-
-Либо разово в текущей сессии PowerShell: `$env:CURSOR_API_KEY = "вставьте-ключ-сюда"` (перед `dotnet run` / F5).
-
-### Необязательные переменные (сборка без них проходит)
-
-Cloud Agents API умеет стартовать **без репозитория**. Если ваш аккаунт требует репозиторий или вы хотите гонять один и тот же агент:
-
-| Переменная | user-secrets ключ | Зачем |
+| Переменная | user-secrets | Зачем |
 |---|---|---|
-| `CURSOR_API_KEY` | `Cursor:ApiKey` | **обязателен** для вызова Cursor |
-| `CURSOR_AGENT_ID` | `Cursor:AgentId` | уже существующий агент `bc-...`; иначе API создаст no-repo агента |
-| `CURSOR_REPO_URL` | `Cursor:RepoUrl` | GitHub/GitLab URL, только если create без repo отклоняют |
-| `CURSOR_REPO_REF` | `Cursor:StartingRef` | ветка, по умолчанию `master` |
-| `CURSOR_MODEL` | `Cursor:Model` | id из `GET /v1/models`, иначе дефолт аккаунта |
-| `CURSOR_API_BASE_URL` | `Cursor:BaseUrl` | по умолчанию `https://api.cursor.com` |
-| `CURSOR_POLL_SECONDS` | `Cursor:PollSeconds` | лимит ожидания Cloud Agent, сейчас **18000 с** (45–86400) |
+| `CURSOR_API_KEY` | `Cursor:ApiKey` | **обязателен** для CLI |
+| `CURSOR_CLI_PATH` | `Cursor:CliPath` | полный путь к `cursor-agent.cmd` |
+| `CURSOR_CLI_WORKSPACE` | `Cursor:CliWorkspace` | каталог `--workspace` |
+| `CURSOR_MODEL` | `Cursor:Model` | `--model`, иначе дефолт аккаунта |
+| `CURSOR_POLL_SECONDS` | `Cursor:PollSeconds` | лимит ожидания CLI, **18000 с** (45–86400) |
 
-Пример:
+Код: `backend\Services\CursorCliAgentClient.cs`. По завершении UI «Готово за N с»; консоль: `durationMs` и `elapsed=Ns`.
 
-```powershell
-dotnet user-secrets set "Cursor:AgentId" "bc-........"
-dotnet user-secrets set "Cursor:RepoUrl" "https://github.com/org/repo"
-```
+**Сгенерировать ответ** — только в режиме «Добавить вопрос», рядом с «Посмотреть ответ».
 
-Код: `backend\Services\CursorCloudAgentClient.cs` (HTTP `POST /v1/agents`, `POST /v1/agents/{id}/runs`, опрос `GET .../runs/{runId}`). RUNNING leftover не отменяется.
-
-Бюджет ожидания Cloud Agent: **18000 с** (`Cursor:PollSeconds` / `CURSOR_POLL_SECONDS`, clamp 45–86400). UI показывает фазу creating/running/polling, прошедшее время и остаток бюджета. По завершении generate/grade/эталона — «Готово за N с» (то же в консоли: `Cursor CompleteAsync ended in Ns`). Если бюджет кончился, а run ещё `RUNNING`/`CREATING` — leftover **не** отменяется; повтор продолжает опрос.
-
-**Сгенерировать ответ** — только в режиме «Добавить вопрос», рядом с «Посмотреть ответ»: LLM пишет банк-глубинный Markdown (Что/Где/Когда, шесть разделов) и сохраняет в SQLite.
-
-Запасной путь OpenAI (`OPENAI_API_KEY` / `LEARNIT_LLM_API_KEY`) остаётся, но **не требуется**, если задан Cursor. Без ключей UI работает на запасных вопросах и эвристике.
+Запасной путь OpenAI (`OPENAI_API_KEY` / `LEARNIT_LLM_API_KEY`) остаётся, если CLI не настроен. Без ключей — запасные вопросы и эвристика.
 
 ## Логи
 
 Консоль:
 
-- входящие API: `HTTP api METHOD /path -> status` (время, есть ли ключ LLM — имя переменной, не значение);
-- исходящие к Cursor/OpenAI: `HTTP out METHOD url body=…` и ответ `HTTP in METHOD url -> status body=…` (тело обрезано, Bearer/ключи вырезаны);
-- опрос агента: `Cursor poll status=RUNNING|FINISHED|… elapsed=…`; по завершении `Cursor run finished … elapsed=Ns` и `Cursor CompleteAsync ended in Ns`.
+- входящие API: `HTTP api METHOD /path -> status`;
+- Cursor CLI: `Cursor CLI start path=… mode=ask` (ключ не логируется); `Cursor CLI finished … durationMs=… elapsed=Ns`;
+- OpenAI-compatible, если CLI не дал текст и задан OPENAI-ключ.
 
 Отдельно логируется, почему «Сгенерировать новый вопрос» пошёл в LLM или в запасной путь.
 
 Где смотреть: консоль `dotnet run` или окно Output в Visual Studio (ASP.NET Core / Debug). Файловых логов нет.
 
-`GET http://localhost:5088/api/health` — `llmKeyPresent`, `llmKeySource`, `cursorApiKeyPresent` (без значений ключей).
+`GET http://localhost:5088/api/health` — `llmRoute: cursor-cli`, `llmKeySource`, `cursorCliPath` (без значений ключей).
 
 Значения ключей в логи не пишутся — только `present`/`absent` и имя переменной.
 
@@ -149,7 +122,7 @@ dotnet user-secrets set "Cursor:RepoUrl" "https://github.com/org/repo"
 - `DELETE /api/questions/{id}` — удалить из банка
 - `POST /api/questions/select` — тело: `nicheId`, `generateNew`, `contextQuestion`, `questionId` (выбор из банка по id)
 - `POST /api/questions/generate-expected` — тело: `nicheId`, `text`; LLM пишет эталон и сохраняет в банк
-- `GET /api/llm/progress` — фаза Cloud Agent, `runStatus`, `remainingSeconds`
+- `GET /api/llm/progress` — фаза CLI, `runStatus`, `elapsedSeconds`, `remainingSeconds`
 - `POST /api/attempts/{id}/answer`
 - `GET /api/attempts/{id}/expected` — эталон текущего вопроса
 - `GET /api/health` — `llmConfigured`, `llmProvider`, `cursorApiKeyPresent`

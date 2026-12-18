@@ -29,11 +29,13 @@ function progressLabel(progress) {
   }
 
   const run = (progress.runStatus || "").toUpperCase();
-  let phase = "Опрос агента";
-  if (progress.phase === "creating" || run === "CREATING") {
-    phase = "Создание агента";
+  let phase = "Cursor CLI";
+  if (progress.phase === "cli" || run === "CLI") {
+    phase = "Cursor CLI выполняется";
+  } else if (progress.phase === "creating" || run === "CREATING") {
+    phase = "Запуск CLI";
   } else if (progress.phase === "running" || run === "RUNNING") {
-    phase = "Агент выполняется";
+    phase = "Cursor CLI выполняется";
   } else if (progress.phase === "polling") {
     phase = "Опрос статуса";
   } else if (progress.phase === "canceling") {
@@ -197,7 +199,7 @@ export default function App() {
     setError("");
     setStatusHint(
       generateNew
-        ? `Генерация через LLM (лимит ~${pollSeconds} с). Статус агента ниже.`
+        ? `Генерация через Cursor CLI (лимит ~${pollSeconds} с).`
         : ""
     );
     resetAttemptFields();
@@ -300,7 +302,7 @@ export default function App() {
 
     setBusy(true);
     setError("");
-    setStatusHint(`Генерация эталона через LLM (лимит ~${pollSeconds} с).`);
+    setStatusHint(`Генерация ответа через Cursor CLI (лимит ~${pollSeconds} с).`);
     try {
       const saved = await generateExpected(niche, text, llmTimeoutMs);
       setAddMode(false);

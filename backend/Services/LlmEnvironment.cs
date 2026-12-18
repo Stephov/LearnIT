@@ -48,6 +48,8 @@ public sealed class LlmSettings
     public required string? OpenAiBaseUrl { get; init; }
     public required string OpenAiModel { get; init; }
     public required int CursorPollSeconds { get; init; }
+    public required string CursorCliPath { get; init; }
+    public required string? CursorCliWorkspace { get; init; }
 
     public bool CursorKeyPresent => !string.IsNullOrWhiteSpace(CursorApiKey);
     public bool OpenAiCompatibleKeyPresent =>
@@ -106,7 +108,17 @@ public sealed class LlmSettings
                 Environment.GetEnvironmentVariable("OPENAI_MODEL"),
                 Environment.GetEnvironmentVariable("LEARNIT_LLM_MODEL"),
                 configuration["Llm:Model"]) ?? "gpt-4o-mini",
-            CursorPollSeconds = ReadPollSeconds(configuration)
+            CursorPollSeconds = ReadPollSeconds(configuration),
+            CursorCliPath = First(
+                Environment.GetEnvironmentVariable("CURSOR_CLI_PATH"),
+                configuration["Cursor:CliPath"])
+                ?? Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "cursor-agent",
+                    "cursor-agent.cmd"),
+            CursorCliWorkspace = First(
+                Environment.GetEnvironmentVariable("CURSOR_CLI_WORKSPACE"),
+                configuration["Cursor:CliWorkspace"])
         };
     }
 
@@ -117,7 +129,7 @@ public sealed class LlmSettings
             configuration["Cursor:PollSeconds"]);
         if (!int.TryParse(raw, out var poll))
         {
-            poll = 60;
+            poll = 18000;
         }
 
         return Math.Clamp(poll, 45, 86400);

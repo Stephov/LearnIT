@@ -1,7 +1,7 @@
 namespace LearnIT.Api.Services;
 
 public sealed class CompositeLlmClient(
-    CursorCloudAgentClient cursor,
+    CursorCliAgentClient cursor,
     OpenAiCompatibleLlmClient openAi,
     LlmSettings settings,
     ILogger<CompositeLlmClient> logger) : ILlmClient
@@ -34,7 +34,8 @@ public sealed class CompositeLlmClient(
     {
         if (cursor.IsConfigured)
         {
-            logger.LogInformation("LLM route: Cursor Cloud Agents (CURSOR_API_KEY present). OpenAI is not required.");
+            logger.LogInformation(
+                "LLM route: Cursor Agent CLI (CURSOR_API_KEY present, --mode ask). Cloud Agents HTTP is not used. OpenAI is not required.");
             var fromCursor = await cursor.CompleteAsync(systemPrompt, userPrompt, cancellationToken);
             if (!string.IsNullOrWhiteSpace(fromCursor))
             {
@@ -42,7 +43,7 @@ public sealed class CompositeLlmClient(
             }
 
             logger.LogWarning(
-                "Cursor Cloud Agents returned no text. CURSOR_API_KEY is present — not treating this as a missing key.");
+                "Cursor CLI returned no text. CURSOR_API_KEY is present — not treating this as a missing key.");
         }
 
         if (openAi.IsConfigured)
@@ -54,7 +55,7 @@ public sealed class CompositeLlmClient(
         if (cursor.IsConfigured)
         {
             logger.LogWarning(
-                "Cursor returned no text and OpenAI is not configured. CURSOR_API_KEY is present.");
+                "Cursor CLI returned no text and OpenAI is not configured. CURSOR_API_KEY is present.");
             return null;
         }
 

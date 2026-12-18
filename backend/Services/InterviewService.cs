@@ -375,8 +375,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         if (string.IsNullOrWhiteSpace(raw))
         {
-            throw new InvalidOperationException(
-                "Cursor не вернул текст ответа. Если агент ещё RUNNING — подождите и нажмите ещё раз (опрос продолжится). Это не отсутствие ключа.");
+            throw new InvalidOperationException("Cursor CLI не вернул текст ответа.");
         }
 
         var expected = "";
@@ -529,11 +528,15 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             {
                 logger.LogWarning("Новый вопрос: LLM отменён по таймауту, переход к запасному списку.");
             }
+            catch (InvalidOperationException ex)
+            {
+                logger.LogWarning("Новый вопрос: Cursor CLI {Message}", ex.Message);
+            }
             if (generated is not null && !usedSet.Contains(Normalize(generated.Value.Question)))
             {
                 logger.LogInformation("Новый вопрос: использован {Provider}, вопрос уникален.", diagnostics.ProviderName);
                 var okNote = diagnostics.CursorApiKeyPresent
-                    ? "Вопрос сгенерирован через Cursor Cloud Agents."
+                    ? "Вопрос сгенерирован через Cursor Agent CLI."
                     : "Вопрос сгенерирован через LLM.";
                 return (generated.Value.Question, okNote, null, generated.Value.Expected);
             }
@@ -561,7 +564,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         }
 
         var note = llm.IsConfigured
-            ? $"{diagnostics.ProviderName} не успел или не дал уникальный вопрос за отведённое время. RUNNING-run не отменяется — подождите и повторите. Показан запасной вопрос."
+            ? $"{diagnostics.ProviderName} не успел или не дал уникальный вопрос. Показан запасной вопрос."
             : "Ключ API не задан (CURSOR_API_KEY, OPENAI_API_KEY или LEARNIT_LLM_API_KEY). LLM не вызывался. Показан запасной вопрос в том же контексте.";
         logger.LogInformation("Новый вопрос: запасной шаблон, sourceQuestionId={SourceId}", fallback.Value.SourceId);
         return (fallback.Value.Text, note, fallback.Value.SourceId, fallback.Value.Expected);

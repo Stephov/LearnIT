@@ -18,11 +18,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite($"Data Source={dbPath}"));
 
 builder.Services.AddTransient<OutboundHttpLoggingHandler>();
-builder.Services.AddHttpClient<CursorCloudAgentClient>(client =>
-{
-    client.Timeout = TimeSpan.FromSeconds(45);
-    client.BaseAddress = new Uri(llmSettings.CursorBaseUrl.TrimEnd('/') + "/");
-}).AddHttpMessageHandler<OutboundHttpLoggingHandler>();
+builder.Services.AddSingleton<CursorCliAgentClient>();
 builder.Services.AddHttpClient<OpenAiCompatibleLlmClient>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(20);
@@ -53,17 +49,16 @@ using (var scope = app.Services.CreateScope())
     var llm = scope.ServiceProvider.GetRequiredService<ILlmClient>();
     var d = llm.Diagnostics;
     app.Logger.LogInformation(
-        "LLM startup: configured={Configured} provider={Provider} CURSOR_API_KEY={Cursor} CURSOR_AGENT_ID={AgentId} CURSOR_REPO_URL={Repo} OPENAI_API_KEY={OpenAi} LEARNIT_LLM_API_KEY={LearnIt} keySource={KeySource} model={Model} baseUrl={BaseUrl} (key values are not logged)",
+        "LLM startup: route=cursor-cli configured={Configured} provider={Provider} CURSOR_API_KEY={Cursor} OPENAI_API_KEY={OpenAi} LEARNIT_LLM_API_KEY={LearnIt} keySource={KeySource} model={Model} cliPath={CliPath} timeout={Timeout}s (key values are not logged)",
         d.IsConfigured,
         d.ProviderName,
         d.CursorApiKeyPresent ? "present" : "absent",
-        d.CursorAgentIdPresent ? "present" : "absent",
-        d.CursorRepoUrlPresent ? "present" : "absent",
         d.OpenAiApiKeyPresent ? "present" : "absent",
         d.LearnItLlmApiKeyPresent ? "present" : "absent",
         d.KeySourceName ?? "none",
         d.Model,
-        d.BaseUrl);
+        llmSettings.CursorCliPath,
+        llmSettings.CursorPollSeconds);
 }
 
 app.UseMiddleware<RequestLoggingMiddleware>();
@@ -85,7 +80,10 @@ app.MapGet("/api/health", (ILlmClient llm) =>
         cursorAgentIdPresent = d.CursorAgentIdPresent,
         cursorRepoUrlPresent = d.CursorRepoUrlPresent,
         cursorPollSeconds = llmSettings.CursorPollSeconds,
-        model = d.Model
+        llmRoute = "cursor-cli",
+        cursorCliPath = llmSettings.CursorCliPath,
+        model = d.Model,
+        baseUrl = d.BaseUrl
     });
 });
 

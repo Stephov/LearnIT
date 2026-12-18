@@ -107,6 +107,20 @@ public sealed class CursorAgentSession
         }
     }
 
+    /// <summary>
+    /// Freeze elapsed as the larger of wall-clock seconds and CLI <c>duration_ms</c>.
+    /// </summary>
+    public int ApplyCliDuration(int? durationMs)
+    {
+        lock (_gate)
+        {
+            var wall = (int)Math.Max(0, (DateTime.UtcNow - _startedUtc).TotalSeconds);
+            var fromCli = durationMs is > 0 ? (int)Math.Round(durationMs.Value / 1000.0) : 0;
+            _frozenElapsed = Math.Max(wall, fromCli);
+            return _frozenElapsed.Value;
+        }
+    }
+
     public LlmProgressDto Snapshot()
     {
         lock (_gate)
