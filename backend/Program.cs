@@ -20,7 +20,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddTransient<OutboundHttpLoggingHandler>();
 builder.Services.AddHttpClient<CursorCloudAgentClient>(client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(15);
+    client.Timeout = TimeSpan.FromSeconds(45);
     client.BaseAddress = new Uri(llmSettings.CursorBaseUrl.TrimEnd('/') + "/");
 }).AddHttpMessageHandler<OutboundHttpLoggingHandler>();
 builder.Services.AddHttpClient<OpenAiCompatibleLlmClient>(client =>
@@ -84,6 +84,7 @@ app.MapGet("/api/health", (ILlmClient llm) =>
         cursorApiKeyPresent = d.CursorApiKeyPresent,
         cursorAgentIdPresent = d.CursorAgentIdPresent,
         cursorRepoUrlPresent = d.CursorRepoUrlPresent,
+        cursorPollSeconds = llmSettings.CursorPollSeconds,
         model = d.Model
     });
 });

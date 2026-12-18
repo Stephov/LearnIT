@@ -41,13 +41,21 @@ public sealed class CompositeLlmClient(
                 return fromCursor;
             }
 
-            logger.LogWarning("Cursor Cloud Agents returned no text; falling back if OpenAI-compatible key exists, otherwise stub.");
+            logger.LogWarning(
+                "Cursor Cloud Agents returned no text. CURSOR_API_KEY is present — not treating this as a missing key.");
         }
 
         if (openAi.IsConfigured)
         {
             logger.LogInformation("LLM route: OpenAI-compatible chat/completions.");
             return await openAi.CompleteAsync(systemPrompt, userPrompt, cancellationToken);
+        }
+
+        if (cursor.IsConfigured)
+        {
+            logger.LogWarning(
+                "Cursor returned no text and OpenAI is not configured. CURSOR_API_KEY is present.");
+            return null;
         }
 
         logger.LogInformation(

@@ -8,35 +8,16 @@ async function readJson(response) {
   return data;
 }
 
-export async function getNiches() {
-  return readJson(await fetch("/api/niches"));
-}
-
-export async function selectQuestion(nicheId, generateNew, contextQuestion, questionId) {
-  const timeoutMs = generateNew ? 40000 : 15000;
+async function fetchWithTimeout(url, options, timeoutMs, timeoutMessage) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await readJson(
-      await fetch("/api/questions/select", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          nicheId,
-          generateNew: Boolean(generateNew),
-          contextQuestion: contextQuestion || null,
-          questionId: questionId || null
-        })
-      })
+      await fetch(url, { ...options, signal: controller.signal })
     );
   } catch (err) {
     if (err?.name === "AbortError") {
-      throw new Error(
-        generateNew
-          ? "Генерация слишком долгая. Незавершённый агент будет отменён — попробуйте ещё раз."
-          : "Запрос слишком долгий. Попробуйте ещё раз."
-      );
+      throw new Error(timeoutMessage);
     }
     throw err;
   } finally {
@@ -44,13 +25,61 @@ export async function selectQuestion(nicheId, generateNew, contextQuestion, ques
   }
 }
 
-export async function submitAnswer(attemptId, answer) {
-  return readJson(
-    await fetch(`/api/attempts/${attemptId}/answer`, {
+export async function getHealth() {
+  return readJson(await fetch("/api/health"));
+}
+
+export async function getLlmProgress() {
+  return readJson(await fetch("/api/llm/progress"));
+}
+
+export async function getNiches() {
+  return readJson(await fetch("/api/niches"));
+}
+
+export async function selectQuestion(nicheId, generateNew, contextQuestion, questionId, timeoutMs = 15000) {
+  return fetchWithTimeout(
+    "/api/questions/select",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        nicheId,
+        generateNew: Boolean(generateNew),
+        contextQuestion: contextQuestion || null,
+        questionId: questionId || null
+      })
+    },
+    generateNew ? timeoutMs : Math.min(timeoutMs, 20000),
+    generateNew
+      ? "Генерация слишком долгая. Если агент ещё RUNNING — подождите и нажмите ещё раз, run не отменяется."
+      : "Запрос слишком долгий. Попробуйте ещё раз."
+  );
+}
+
+export async function generateExpected(nicheId, text, timeoutMs = 210000) {
+  return fetchWithTimeout(
+    "/api/questions/generate-expected",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nicheId, text })
+    },
+    timeoutMs,
+    "Генерация ответа слишком долгая. Если агент ещё RUNNING — подождите и нажмите ещё раз, run не отменяется."
+  );
+}
+
+export async function submitAnswer(attemptId, answer, timeoutMs = 150000) {
+  return fetchWithTimeout(
+    `/api/attempts/${attemptId}/answer`,
+    {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ answer })
-    })
+    },
+    timeoutMs,
+    "Оценка слишком долгая. Попробуйте ещё раз."
   );
 }
 

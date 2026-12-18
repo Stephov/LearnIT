@@ -62,6 +62,25 @@ public static class InterviewEndpoints
             }
         });
 
+        api.MapGet("/llm/progress", (CursorAgentSession session) => Results.Ok(session.Snapshot()));
+
+        api.MapPost("/questions/generate-expected", async (GenerateExpectedRequest? body, InterviewService interview, CancellationToken ct) =>
+        {
+            if (body is null || string.IsNullOrWhiteSpace(body.Text))
+            {
+                return Results.BadRequest(new { error = "Введите текст вопроса." });
+            }
+
+            try
+            {
+                return Results.Ok(await interview.GenerateExpectedAsync(body, ct));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
         api.MapPost("/questions/select", async (SelectQuestionRequest? body, InterviewService interview, CancellationToken ct) =>
         {
             try

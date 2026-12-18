@@ -1,3 +1,5 @@
+using LearnIT.Api.Dtos;
+
 namespace LearnIT.Api.Services;
 
 public sealed class CursorAgentSession
@@ -5,6 +7,10 @@ public sealed class CursorAgentSession
     private readonly object _gate = new();
     private string? _agentId;
     private string? _runId;
+    private string _phase = "idle";
+    private string? _runStatus;
+    private int _budgetSeconds = 120;
+    private DateTime _startedUtc = DateTime.UtcNow;
 
     public string? AgentId
     {
@@ -60,6 +66,44 @@ public sealed class CursorAgentSession
                 _agentId = null;
                 _runId = null;
             }
+        }
+    }
+
+    public void Begin(int budgetSeconds, string phase)
+    {
+        lock (_gate)
+        {
+            _budgetSeconds = budgetSeconds;
+            _startedUtc = DateTime.UtcNow;
+            _phase = phase;
+            _runStatus = null;
+        }
+    }
+
+    public void SetPhase(string phase, string? runStatus = null)
+    {
+        lock (_gate)
+        {
+            _phase = phase;
+            if (runStatus is not null)
+            {
+                _runStatus = runStatus;
+            }
+        }
+    }
+
+    public LlmProgressDto Snapshot()
+    {
+        lock (_gate)
+        {
+            var elapsed = (int)Math.Max(0, (DateTime.UtcNow - _startedUtc).TotalSeconds);
+            var remaining = Math.Max(0, _budgetSeconds - elapsed);
+            return new LlmProgressDto(
+                _phase,
+                _runStatus,
+                _budgetSeconds,
+                remaining,
+                elapsed);
         }
     }
 }

@@ -2,7 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import {
   createBankQuestion,
   deleteBankQuestion,
+  generateExpected,
   getExpectedAnswer,
+  getHealth,
+  getLlmProgress,
   getNiches,
   getQuestionBank,
   selectQuestion,
@@ -18,6 +21,39 @@ function verdictLabel(status) {
   if (status === "partial") return "Частично";
   if (status === "incorrect") return "Неверно";
   return "Без оценки";
+}
+
+function progressLabel(progress) {
+  if (!progress || progress.phase === "idle") {
+    return "";
+  }
+
+  const run = (progress.runStatus || "").toUpperCase();
+  let phase = "Опрос агента";
+  if (progress.phase === "creating" || run === "CREATING") {
+    phase = "Создание агента";
+  } else if (progress.phase === "running" || run === "RUNNING") {
+    phase = "Агент выполняется";
+  } else if (progress.phase === "polling") {
+    phase = "Опрос статуса";
+  } else if (progress.phase === "canceling") {
+    phase = "Отмена leftover run";
+  } else if (progress.phase === "timeout") {
+    phase = "Таймаут";
+  } else if (progress.phase === "finished") {
+    phase = "Готово";
+  } else if (progress.phase === "error") {
+    phase = "Ошибка LLM";
+  }
+
+  const status = run && run !== "POLLING" ? run.toLowerCase() : progress.phase;
+  const left = progress.remainingSeconds;
+  const budget = progress.budgetSeconds;
+  if (Number.isFinite(left) && Number.isFinite(budget) && budget > 0) {
+    return `${phase} (status: ${status}). Осталось ~${left} с из ${budget} с.`;
+  }
+
+  return `${phase} (status: ${status}).`;
 }
 
 export default function App() {
@@ -36,6 +72,8 @@ export default function App() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [statusHint, setStatusHint] = useState("");
+  const [progress, setProgress] = useState(null);
+  const [pollSeconds, setPollSeconds] = useState(180);
 
   const nicheName = useMemo(
     () => niches.find((n) => n.id === niche)?.name || "C#",
@@ -43,6 +81,42 @@ export default function App() {
   );
 
   const selectedBankId = current?.bankQuestionId || "";
+
+  const llmTimeoutMs = (pollSeconds + 25) * 1000;
+
+  useEffect(() => {
+    getHealth()
+      .then((h) => {
+        if (h?.cursorPollSeconds) {
+          setPollSeconds(h.cursorPollSeconds);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!busy) {
+      return undefined;
+    }
+
+    let stopped = false;
+    const tick = async () => {
+      try {
+        const next = await getLlmProgress();
+        if (!stopped) {
+          setProgress(next);
+        }
+      } catch {
+        /* progress is best-effort */
+      }
+    };
+    tick();
+    const id = setInterval(tick, 800);
+    return () => {
+      stopped = true;
+      clearInterval(id);
+    };
+  }, [busy]);
 
   useEffect(() => {
     getNiches()
@@ -92,7 +166,7 @@ export default function App() {
     setError("");
     setStatusHint(
       generateNew
-        ? "Генерация через LLM (лимит ~25 с). Если агент не успеет — покажем запасной senior-вопрос, leftover run отменим."
+        ? `Генерация через LLM (лимит ~${pollSeconds} с). Статус агента ниже.`
         : ""
     );
     resetAttemptFields();
@@ -101,7 +175,8 @@ export default function App() {
         niche,
         generateNew,
         current?.text,
-        questionId
+        questionId,
+        llmTimeoutMs
       );
       setCurrent(question);
       setAddMode(false);
@@ -111,6 +186,7 @@ export default function App() {
     } finally {
       setBusy(false);
       setStatusHint("");
+      setProgress(null);
     }
   }
 
@@ -133,12 +209,13 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
-      const result = await submitAnswer(current.attemptId, answer.trim());
+      const result = await submitAnswer(current.attemptId, answer.trim(), llmTimeoutMs);
       setVerdict(result);
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -184,6 +261,35 @@ export default function App() {
     setAddQuestion("");
     setAddExpected("");
     setError("");
+  }
+
+  async function onGenerateExpected() {
+    const text = addQuestion.trim();
+    if (!addMode || !text) {
+      setError("В режиме «Добавить вопрос» введите текст, затем нажмите «Сгенерировать ответ».");
+      return;
+    }
+
+    setBusy(true);
+    setError("");
+    setStatusHint(`Генерация эталона через LLM (лимит ~${pollSeconds} с).`);
+    try {
+      const saved = await generateExpected(niche, text, llmTimeoutMs);
+      setAddMode(false);
+      setAddQuestion("");
+      setAddExpected("");
+      resetAttemptFields();
+      const question = await selectQuestion(niche, false, null, saved.id, llmTimeoutMs);
+      setCurrent(question);
+      setExpected(saved.expectedAnswer);
+      await reloadBank();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+      setStatusHint("");
+      setProgress(null);
+    }
   }
 
   async function onSaveNewQuestion() {
@@ -324,6 +430,7 @@ export default function App() {
           Ниша: <strong>{nicheName}</strong>. Сгенерированный вопрос сразу попадает в банк.
         </p>
         {statusHint ? <p className="hint">{statusHint}</p> : null}
+        {busy && progressLabel(progress) ? <p className="hint">{progressLabel(progress)}</p> : null}
       </section>
 
       {error ? <div className="banner error">{error}</div> : null}
@@ -375,6 +482,13 @@ export default function App() {
           </button>
           <button type="button" onClick={onShowExpected} disabled={!current || busy || addMode}>
             Посмотреть ответ
+          </button>
+          <button
+            type="button"
+            onClick={onGenerateExpected}
+            disabled={busy || !addMode || !addQuestion.trim()}
+          >
+            Сгенерировать ответ
           </button>
           {addMode ? (
             <>

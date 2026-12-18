@@ -55,12 +55,29 @@ public sealed class CursorCloudAgentClient(
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(settings.CursorPollSeconds));
         string? agentId = null;
         string? runId = null;
+        session.Begin(settings.CursorPollSeconds, "creating");
 
         try
         {
-            await CancelLeftoverRunsAsync(timeoutCts.Token);
-
             agentId = settings.CursorAgentId ?? session.AgentId;
+            runId = session.RunId;
+            if (!string.IsNullOrWhiteSpace(agentId)
+                && !string.IsNullOrWhiteSpace(runId)
+                && await IsActiveRunAsync(agentId, runId, timeoutCts.Token))
+            {
+                logger.LogInformation(
+                    "Cursor leftover run is still RUNNING/CREATING — resuming poll, not cancelling. CURSOR_API_KEY is present.");
+                session.Remember(agentId, runId);
+                session.SetPhase("running", "RUNNING");
+                var resumed = await WaitForResultAsync(agentId, runId, timeoutCts.Token);
+                if (!string.IsNullOrWhiteSpace(resumed))
+                {
+                    return resumed;
+                }
+            }
+
+            session.SetPhase("creating");
+
             if (!string.IsNullOrWhiteSpace(agentId))
             {
                 logger.LogInformation(
@@ -85,17 +102,25 @@ public sealed class CursorCloudAgentClient(
 
                 if (follow.Value.StatusCode == 409)
                 {
-                    logger.LogWarning("Cursor 409 agent_busy — cancelling leftover run and retrying once.");
-                    await CancelLeftoverRunsAsync(timeoutCts.Token);
-                    follow = await PostRunAsync(agentId, prompt, timeoutCts.Token);
-                    if (follow is null)
+                    logger.LogWarning("Cursor 409 agent_busy — waiting for leftover run instead of cancelling.");
+                    var busyRun = session.RunId;
+                    if (!string.IsNullOrWhiteSpace(busyRun))
                     {
-                        return null;
-                    }
+                        var waited = await WaitForResultAsync(agentId, busyRun, timeoutCts.Token);
+                        if (!string.IsNullOrWhiteSpace(waited))
+                        {
+                            return waited;
+                        }
 
-                    if (follow.Value.StatusCode == 409 && string.IsNullOrWhiteSpace(settings.CursorAgentId))
+                        follow = await PostRunAsync(agentId, prompt, timeoutCts.Token);
+                        if (follow is null)
+                        {
+                            return null;
+                        }
+                    }
+                    else if (string.IsNullOrWhiteSpace(settings.CursorAgentId))
                     {
-                        logger.LogWarning("Cursor still busy after cancel; creating a new agent.");
+                        logger.LogWarning("Cursor 409 without a known run id; creating a new agent (leftover not cancelled).");
                         session.ClearIfMatches(agentId);
                         return await CreateAndWaitAsync(prompt, timeoutCts.Token);
                     }
@@ -114,30 +139,37 @@ public sealed class CursorCloudAgentClient(
                 }
 
                 session.Remember(agentId, runId);
+                session.SetPhase("polling", "CREATING");
                 return await WaitForResultAsync(agentId, runId, timeoutCts.Token);
             }
 
             return await CreateAndWaitAsync(prompt, timeoutCts.Token);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            logger.LogWarning(
-                "Cursor CompleteAsync canceled/timed out after {Seconds}s. Cancelling leftover agent run.",
-                settings.CursorPollSeconds);
-            await CancelRunBestEffortAsync(agentId, runId ?? session.RunId);
-            if (!settings.CursorAgentIdPresent && !string.IsNullOrWhiteSpace(agentId))
-            {
-                session.ClearIfMatches(agentId);
-            }
+            ThrowStillRunning();
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not InvalidOperationException)
+        {
+            logger.LogWarning(ex, "Cursor Cloud Agents call failed (secret values are not logged). CURSOR_API_KEY is present — not cancelling a RUNNING leftover.");
+            session.SetPhase("error");
+            return null;
+        }
+    }
 
-            return null;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(ex, "Cursor Cloud Agents call failed (secret values are not logged).");
-            await CancelRunBestEffortAsync(agentId, runId ?? session.RunId);
-            return null;
-        }
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private void ThrowStillRunning()
+    {
+        var snap = session.Snapshot();
+        var status = string.IsNullOrWhiteSpace(snap.RunStatus) ? "RUNNING" : snap.RunStatus;
+        session.SetPhase("timeout", status);
+        logger.LogWarning(
+            "Cursor CompleteAsync poll budget {Seconds}s exhausted while status={Status}. Leaving leftover run active (not cancelling). CURSOR_API_KEY is present.",
+            settings.CursorPollSeconds,
+            status);
+        throw new InvalidOperationException(
+            $"Агент Cursor всё ещё {status} после {settings.CursorPollSeconds} с. Run не отменён. Подождите и нажмите ещё раз — опрос продолжится. Либо увеличьте CURSOR_POLL_SECONDS.");
     }
 
     private async Task<string?> CreateAndWaitAsync(string prompt, CancellationToken cancellationToken)
@@ -165,6 +197,7 @@ public sealed class CursorCloudAgentClient(
         }
 
         session.Remember(agentId, runId);
+        session.SetPhase("polling", "CREATING");
         logger.LogInformation("Cursor agent started, polling run until finished or {Seconds}s.", settings.CursorPollSeconds);
         return await WaitForResultAsync(agentId, runId, cancellationToken);
     }
@@ -235,6 +268,10 @@ public sealed class CursorCloudAgentClient(
             }
 
             var status = ReadStatus(polled.Value.Body) ?? "";
+            var phase = status.Equals("CREATING", StringComparison.OrdinalIgnoreCase) ? "creating"
+                : status.Equals("RUNNING", StringComparison.OrdinalIgnoreCase) ? "running"
+                : "polling";
+            session.SetPhase(phase, string.IsNullOrEmpty(status) ? "POLLING" : status);
             logger.LogInformation(
                 "Cursor poll status={Status} elapsed={Elapsed:0.0}s",
                 string.IsNullOrEmpty(status) ? "?" : status,
@@ -244,6 +281,7 @@ public sealed class CursorCloudAgentClient(
             {
                 var result = ReadString(polled.Value.Body, "result") ?? ReadString(polled.Value.Body, "run", "result");
                 logger.LogInformation("Cursor run finished, resultLength={Length}", result?.Length ?? 0);
+                session.SetPhase("finished", "FINISHED");
                 return string.IsNullOrWhiteSpace(result) ? null : result;
             }
 
@@ -259,41 +297,6 @@ public sealed class CursorCloudAgentClient(
         throw new OperationCanceledException(cancellationToken);
     }
 
-    private async Task CancelLeftoverRunsAsync(CancellationToken cancellationToken)
-    {
-        var agentId = settings.CursorAgentId ?? session.AgentId;
-        if (string.IsNullOrWhiteSpace(agentId))
-        {
-            return;
-        }
-
-        var knownRun = session.RunId;
-        if (!string.IsNullOrWhiteSpace(knownRun) && await IsActiveRunAsync(agentId, knownRun, cancellationToken))
-        {
-            logger.LogWarning("Cursor leftover run {RunId} is still active — cancelling.", knownRun);
-            await CancelRunBestEffortAsync(agentId, knownRun);
-        }
-
-        var listed = await SendAsync(
-            HttpMethod.Get,
-            $"v1/agents/{Uri.EscapeDataString(agentId)}/runs?limit=5",
-            null,
-            cancellationToken);
-        if (listed is null || listed.Value.StatusCode is < 200 or >= 300)
-        {
-            return;
-        }
-
-        foreach (var (id, status) in ReadRunItems(listed.Value.Body))
-        {
-            if (IsActiveStatus(status))
-            {
-                logger.LogWarning("Cursor leftover listed run {RunId} status={Status} — cancelling.", id, status);
-                await CancelRunBestEffortAsync(agentId, id);
-            }
-        }
-    }
-
     private async Task<bool> IsActiveRunAsync(string agentId, string runId, CancellationToken cancellationToken)
     {
         var polled = await SendAsync(
@@ -307,33 +310,6 @@ public sealed class CursorCloudAgentClient(
         }
 
         return IsActiveStatus(ReadStatus(polled.Value.Body));
-    }
-
-    private async Task CancelRunBestEffortAsync(string? agentId, string? runId)
-    {
-        if (string.IsNullOrWhiteSpace(agentId) || string.IsNullOrWhiteSpace(runId))
-        {
-            return;
-        }
-
-        try
-        {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            var path = $"v1/agents/{Uri.EscapeDataString(agentId)}/runs/{Uri.EscapeDataString(runId)}/cancel";
-            var canceled = await SendAsync(HttpMethod.Post, path, new { }, cts.Token);
-            logger.LogInformation(
-                "Cursor cancel POST {Path} -> {Status}",
-                path,
-                canceled?.StatusCode);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(ex, "Cursor cancel leftover run failed (secrets not logged).");
-        }
-        catch (OperationCanceledException)
-        {
-            logger.LogWarning("Cursor cancel leftover run timed out.");
-        }
     }
 
     private async Task<(int StatusCode, string Body)?> SendAsync(
@@ -382,49 +358,6 @@ public sealed class CursorCloudAgentClient(
 
     private static string? ReadStatus(string json) =>
         ReadString(json, "status") ?? ReadString(json, "run", "status");
-
-    private static List<(string Id, string Status)> ReadRunItems(string json)
-    {
-        var result = new List<(string Id, string Status)>();
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            return result;
-        }
-
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            JsonElement array;
-            if (doc.RootElement.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
-            {
-                array = items;
-            }
-            else if (doc.RootElement.ValueKind == JsonValueKind.Array)
-            {
-                array = doc.RootElement;
-            }
-            else
-            {
-                return result;
-            }
-
-            foreach (var el in array.EnumerateArray())
-            {
-                var id = el.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-                var status = el.TryGetProperty("status", out var stEl) ? stEl.GetString() ?? "" : "";
-                if (!string.IsNullOrWhiteSpace(id))
-                {
-                    result.Add((id, status));
-                }
-            }
-        }
-        catch (JsonException)
-        {
-            return result;
-        }
-
-        return result;
-    }
 
     private static string? ReadString(string json, params string[] path)
     {

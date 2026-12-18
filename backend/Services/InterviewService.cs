@@ -342,6 +342,68 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         return ToDto(question, niche.Name);
     }
 
+    public async Task<BankQuestionDto> GenerateExpectedAsync(
+        GenerateExpectedRequest request,
+        CancellationToken cancellationToken)
+    {
+        var text = RequireText(request.Text, "Введите текст вопроса.");
+        var nicheId = string.IsNullOrWhiteSpace(request.NicheId) ? "csharp" : request.NicheId.Trim();
+        var niche = await db.Niches.FirstOrDefaultAsync(x => x.Id == nicheId, cancellationToken)
+            ?? throw new InvalidOperationException("Ниша не найдена.");
+
+        if (!llm.IsConfigured)
+        {
+            throw new InvalidOperationException("Нет API-ключа LLM. Задайте CURSOR_API_KEY (user-secrets).");
+        }
+
+        var raw = await llm.CompleteAsync(
+            """
+            Ты — Principal .NET. Язык: технический русский, без лозунгов.
+            Дан готовый вопрос. Напиши ТОЛЬКО эталонный ответ. question не выдумывай заново.
+
+            Отвечай ТОЛЬКО JSON без обёртки:
+            {"expectedAnswer":"полный эталон Markdown"}
+
+            expectedAnswer обязателен и той же глубины, что эталоны банка Data/*.md:
+            1) Сразу **Что.** **Где.** **Когда.** (механизм, место, момент исполнения).
+            2) Затем ## 1. … ## 6. (не меньше шести разделов).
+            3) Минимум одна таблица Markdown и один блок ```csharp.
+            4) Инварианты и failure modes. Длинный текст (тысячи символов), не абзац.
+            """,
+            $"Ниша: {niche.Name}. Вопрос:\n{text}",
+            cancellationToken);
+
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            throw new InvalidOperationException(
+                "Cursor не вернул текст ответа. Если агент ещё RUNNING — подождите и нажмите ещё раз (опрос продолжится). Это не отсутствие ключа.");
+        }
+
+        var expected = "";
+        var parsed = TryParseExpectedOnly(raw, out expected);
+        if (!parsed || !IsBankDepthExpected(expected))
+        {
+            logger.LogWarning(
+                "Генерация эталона: LLM не дал банк-глубину (len={Length}).",
+                expected.Length);
+            throw new InvalidOperationException(
+                "LLM не вернул эталон нужной глубины (Что/Где/Когда, шесть разделов, csharp). Смотрите лог опроса агента.");
+        }
+
+        var existing = await FindBankQuestionAsync(nicheId, text, cancellationToken);
+        if (existing is not null)
+        {
+            return await UpdateBankQuestionAsync(
+                existing.Id,
+                new BankQuestionWriteRequest(nicheId, text, expected),
+                cancellationToken);
+        }
+
+        return await CreateBankQuestionAsync(
+            new BankQuestionWriteRequest(nicheId, text, expected),
+            cancellationToken);
+    }
+
     public async Task<BankQuestionDto> UpdateBankQuestionAsync(
         Guid id,
         BankQuestionWriteRequest request,
@@ -499,7 +561,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         }
 
         var note = llm.IsConfigured
-            ? $"{diagnostics.ProviderName} не успел или не дал уникальный вопрос за отведённое время (незавершённый run отменяется). Показан запасной вопрос."
+            ? $"{diagnostics.ProviderName} не успел или не дал уникальный вопрос за отведённое время. RUNNING-run не отменяется — подождите и повторите. Показан запасной вопрос."
             : "Ключ API не задан (CURSOR_API_KEY, OPENAI_API_KEY или LEARNIT_LLM_API_KEY). LLM не вызывался. Показан запасной вопрос в том же контексте.";
         logger.LogInformation("Новый вопрос: запасной шаблон, sourceQuestionId={SourceId}", fallback.Value.SourceId);
         return (fallback.Value.Text, note, fallback.Value.SourceId, fallback.Value.Expected);
@@ -731,6 +793,25 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
             result = (question, expected);
             return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryParseExpectedOnly(string raw, out string expected)
+    {
+        expected = "";
+        try
+        {
+            using var doc = JsonDocument.Parse(ExtractJson(raw));
+            if (doc.RootElement.TryGetProperty("expectedAnswer", out var expectedEl))
+            {
+                expected = expectedEl.GetString()?.Trim() ?? "";
+            }
+
+            return !string.IsNullOrWhiteSpace(expected);
         }
         catch (JsonException)
         {

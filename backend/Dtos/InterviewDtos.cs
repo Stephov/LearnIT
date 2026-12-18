@@ -32,3 +32,12 @@ public sealed record BankQuestionDto(
     string ShortTitle);
 
 public sealed record BankQuestionWriteRequest(string? NicheId, string Text, string ExpectedAnswer);
+
+public sealed record GenerateExpectedRequest(string? NicheId, string Text);
+
+public sealed record LlmProgressDto(
+    string Phase,
+    string? RunStatus,
+    int BudgetSeconds,
+    int RemainingSeconds,
+    int ElapsedSeconds);
