@@ -416,11 +416,12 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             Отвечай ТОЛЬКО JSON без обёртки:
             {"expectedAnswer":"полный эталон Markdown"}
 
-            expectedAnswer — глубина 3, как эталоны банка Data/*.md:
-            1) Сразу **Что.** **Где.** **Когда.** (механизм, место, момент исполнения).
-            2) Ровно три раздела ## 1. ## 2. ## 3. Не больше.
-            3) Одна небольшая таблица GFM и один небольшой блок ```csharp (весь код только в заборе, без «голого» C# в прозе).
-            4) Технический русский, без лозунгов. Кратко и точно, не тысяча строк.
+            expectedAnswer — глубина по типу вопроса, не всегда 3:
+            Простой вывод/трассировка («Что вернёт код?», «Что выведет Console?»):
+            сразу **Что.** — конкретный результат. Затем 1–2 коротких раздела (результат, почему). Таблица не нужна. ```csharp — только крошечный фрагмент, по необходимости.
+            Концепция/сравнение («чем отличается», «как работает»):
+            **Что.** **Где.** **Когда.** Затем до трёх разделов ## 1.–## 3. Небольшая таблица и/или csharp — по необходимости, не обязательно.
+            Не раздувай простой вопрос. Технический русский, без лозунгов. Код только в ```csharp.
             """,
             $"Ниша: {niche.Name}. Вопрос:\n{text}",
             cancellationToken);
@@ -433,13 +434,14 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         var expected = "";
         var parsed = TryParseExpectedOnly(raw, out expected);
         expected = BankMarkdown.Normalize(expected);
-        if (!parsed || !IsBankDepthExpected(expected))
+        if (!parsed || !IsBankDepthExpected(expected, text))
         {
             logger.LogWarning(
-                "Генерация эталона: LLM не дал банк-глубину (len={Length}).",
-                expected.Length);
+                "Генерация эталона: LLM не дал нужную глубину (len={Length}, simple={Simple}).",
+                expected.Length,
+                IsSimpleOutputQuestion(text));
             throw new InvalidOperationException(
-                "LLM не вернул эталон глубины 3 (Что/Где/Когда, три раздела, таблица, csharp). Смотрите лог CLI.");
+                "LLM не вернул эталон нужной глубины для этого вопроса (простой: результат+почему; концепция: Что/Где/Когда, до трёх разделов).");
         }
 
         var existing = await FindBankQuestionAsync(nicheId, text, cancellationToken);
@@ -647,22 +649,21 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             Отвечай ТОЛЬКО JSON без обёртки:
             {"question":"один новый вопрос на русском","expectedAnswer":"полный эталон Markdown"}
 
-            question без expectedAnswer НЕДОПУСТИМ. expectedAnswer — та же глубина 3, что эталоны банка Data/*.md (LinqDeferredAnswer.md).
+            question без expectedAnswer НЕДОПУСТИМ. Глубина эталона зависит от вопроса, не всегда 3.
 
-            Структура expectedAnswer строго:
-            1) Сразу после заголовка три абзаца:
-               **Что.** механизм / тип / контракт (не метафора).
-               **Где.** процесс, куча/стек, SQL, kernel, поток.
-               **Когда.** момент исполнения или критерий применения.
-            2) Ровно три раздела ## 1. ## 2. ## 3. Не шесть, не лонгрид.
-            3) Одна небольшая таблица GFM и один небольшой блок ```csharp. Весь код только внутри ```csharp, без фрагментов в прозе.
-            4) Технический русский, без лозунгов. Кратко: сотни символов, не тысячи.
+            Простой вывод/трассировка («Что вернёт код?», «Что выведет Console?»):
+            сразу **Что.** — конкретный результат (значение, исключение, вывод). Затем 1–2 коротких раздела: результат и почему. Без таблицы. Без лонгрида. ```csharp только если нужен крошечный фрагмент.
 
-            Вопрос — production: CLR/runtime, GC, память, threading, async, EF/SQL, границы сервисов.
+            Концепция / сравнение:
+            **Что.** **Где.** **Когда.** Затем до трёх разделов ## 1.–## 3. Небольшая таблица и/или ```csharp — по необходимости, не обязательно.
+
+            Весь код только внутри ```csharp. Технический русский, без лозунгов.
+
+            Вопрос — production: CLR/runtime, GC, память, threading, async, EF/SQL, границы сервисов. Можно простой «что вернёт этот фрагмент», если эталон короткий.
 
             ЗАПРЕЩЕНО:
-            - пустой или короткий expectedAnswer;
-            - junior-словари («что такое class», «перечислите ключевые слова»);
+            - пустой expectedAnswer;
+            - junior-словари («что такое class», «перечислите ключевые слова») — кроме честного «что вернёт этот код»;
             - лозунги («важно помнить», «на senior-уровне ждут»);
             - копировать junior-контекст — подними тему.
             Не повторяй запрещённый список вопросов.
@@ -678,14 +679,15 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         if (TryParseGenerated(raw, out var parsed))
         {
             parsed = (parsed.Question, BankMarkdown.Normalize(parsed.Expected));
-            if (IsBankDepthExpected(parsed.Expected))
+            if (IsBankDepthExpected(parsed.Expected, parsed.Question))
             {
                 return parsed;
             }
 
             logger.LogWarning(
-                "Новый вопрос: эталон LLM не дотягивает до банка (expectedLength={Length}), ответ отброшен.",
-                parsed.Expected.Length);
+                "Новый вопрос: эталон LLM не подошёл по глубине (len={Length}, simple={Simple}), ответ отброшен.",
+                parsed.Expected.Length,
+                IsSimpleOutputQuestion(parsed.Question));
         }
 
         return null;
@@ -734,10 +736,10 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         {
             var raw = await llm.CompleteAsync(
                 """
-                Ты — экзаменатор Senior/Staff .NET. Эталоны банка — глубина 3: Что/Где/Когда, три раздела, таблица, csharp.
-                Сначала проверь тезис: точные определения (механизм, место в runtime/процессе, момент исполнения). Без что/где/когда — не выше partial.
+                Ты — экзаменатор Senior/Staff .NET. Глубина эталона зависит от вопроса, не всегда 3.
+                Простой «что вернёт код / что выведет»: достаточно верного результата и причины. Не штрафуй за отсутствие таблицы, трёх разделов или Что/Где/Когда.
+                Концепция/сравнение: сначала тезис (механизм, место, момент). Без сути механизма — не выше partial.
                 Лозунги без терминов CLR/API — incorrect или partial.
-                Дальше: инварианты, failure modes, аллокации, потоки, SQL vs CLR.
                 Отвечай ТОЛЬКО JSON:
                 {"status":"correct"|"partial"|"incorrect","text":"технический разбор на русском; без лозунгов"}
                 """,
@@ -901,21 +903,62 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         return trimmed;
     }
 
-    internal static bool IsBankDepthExpected(string expected)
+    internal static bool IsSimpleOutputQuestion(string? question)
     {
-        if (string.IsNullOrWhiteSpace(expected) || expected.Length < 350)
+        if (string.IsNullOrWhiteSpace(question))
         {
             return false;
         }
 
-        var hasThesis =
-            expected.Contains("**Что.", StringComparison.Ordinal)
+        var q = Normalize(question);
+        string[] needles =
+        [
+            "что вернёт",
+            "что вернет",
+            "что выведет",
+            "что напечатает",
+            "что выведет код",
+            "что вернет код",
+            "какой результат",
+            "чему равно",
+            "результат выполнения",
+            "что будет выведено",
+            "what does this return",
+            "what will this print",
+            "output of"
+        ];
+        return needles.Any(n => q.Contains(n, StringComparison.Ordinal));
+    }
+
+    internal static bool IsBankDepthExpected(string expected, string? question = null)
+    {
+        if (string.IsNullOrWhiteSpace(expected))
+        {
+            return false;
+        }
+
+        var headings = Regex.Matches(expected, @"^##\s+", RegexOptions.Multiline).Count;
+        var hasWhat = expected.Contains("**Что.", StringComparison.Ordinal);
+
+        if (IsSimpleOutputQuestion(question))
+        {
+            if (expected.Length < 60 || headings > 2)
+            {
+                return false;
+            }
+
+            return hasWhat || headings >= 1;
+        }
+
+        if (expected.Length < 180)
+        {
+            return false;
+        }
+
+        var hasThesis = hasWhat
             && expected.Contains("**Где.", StringComparison.Ordinal)
             && expected.Contains("**Когда.", StringComparison.Ordinal);
-        var headings = Regex.Matches(expected, @"^##\s+", RegexOptions.Multiline).Count;
-        var hasCsharp = expected.Contains("```csharp", StringComparison.Ordinal);
-        var hasTable = expected.Contains("|---", StringComparison.Ordinal);
-        return hasThesis && headings >= 3 && headings <= 4 && hasCsharp && hasTable;
+        return hasThesis && headings is >= 1 and <= 3;
     }
 
     private static string TrimQuestion(string text) => text.Trim().TrimEnd('?').Trim();
