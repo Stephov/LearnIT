@@ -13,6 +13,7 @@ import {
   submitAnswer,
   updateBankQuestion
 } from "./api.js";
+import MarkdownField from "./MarkdownField.jsx";
 import MarkdownView from "./MarkdownView.jsx";
 
 const DEFAULT_NICHE = "csharp";
@@ -62,6 +63,13 @@ function progressLabel(progress) {
   }
 
   return `${phase} (status: ${status}). Прошло ${elapsed}.`;
+}
+
+function looksLikeMarkdown(text) {
+  if (!text || !text.trim()) {
+    return false;
+  }
+  return /\|.+\||^#{1,6}\s|```|^\s*[-*]\s|\*\*[^*]+\*\*/m.test(text) || text.includes("\n\n");
 }
 
 function formatElapsed(seconds) {
@@ -509,10 +517,10 @@ export default function App() {
         {addMode ? (
           <label className="field block">
             <span>Текст вопроса</span>
-            <textarea
+            <MarkdownField
               rows={4}
               value={addQuestion}
-              onChange={(e) => setAddQuestion(e.target.value)}
+              onChange={setAddQuestion}
               placeholder="Введите новый вопрос"
               disabled={busy}
             />
@@ -520,10 +528,10 @@ export default function App() {
         ) : editMode ? (
           <label className="field block">
             <span>Текст вопроса</span>
-            <textarea
+            <MarkdownField
               rows={4}
               value={editQuestion}
-              onChange={(e) => setEditQuestion(e.target.value)}
+              onChange={setEditQuestion}
               placeholder="Текст вопроса"
               disabled={busy}
             />
@@ -540,22 +548,14 @@ export default function App() {
 
         <label className="field block">
           <span>{addMode || editMode ? "Эталонный ответ (Markdown)" : "Ответ"}</span>
-          <textarea
-            rows={addMode || editMode ? 14 : 6}
+          <MarkdownField
+            rows={addMode || editMode ? 14 : 8}
             value={addMode ? addExpected : editMode ? editExpected : answer}
-            onChange={(e) => {
-              if (addMode) {
-                setAddExpected(e.target.value);
-              } else if (editMode) {
-                setEditExpected(e.target.value);
-              } else {
-                setAnswer(e.target.value);
-              }
-            }}
+            onChange={addMode ? setAddExpected : editMode ? setEditExpected : setAnswer}
             placeholder={
               addMode || editMode
-                ? "Развёрнутый эталон (можно Markdown: заголовки, таблицы, ```csharp)"
-                : "Введите ответ по вопросу"
+                ? "Развёрнутый эталон (можно Markdown: заголовки, таблицы, ```csharp). Вставка из браузера сохраняет таблицу и абзацы."
+                : "Введите ответ. Вставка из браузера/документа сохраняет заголовки, списки и таблицы (Markdown)."
             }
             disabled={(!addMode && !editMode && !current) || busy}
           />
@@ -565,6 +565,13 @@ export default function App() {
           <div className="preview">
             <strong>Предпросмотр эталона</strong>
             <MarkdownView>{editorExpected}</MarkdownView>
+          </div>
+        ) : null}
+
+        {!addMode && !editMode && looksLikeMarkdown(answer) ? (
+          <div className="preview">
+            <strong>Предпросмотр ответа</strong>
+            <MarkdownView>{answer}</MarkdownView>
           </div>
         ) : null}
 
