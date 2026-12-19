@@ -22,88 +22,109 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         (
             "Почему в ASP.NET Core возникает ThreadPool starvation даже при async/await? Как отличить её от deadlock на SynchronizationContext, какие метрики и дампы смотреть, какой паттерн (sync-over-async, .Result, Task.Run вокруг I/O) вы запретите в code review?",
             """
-            ## 1. Суть
-            `async/await` не спасает, если продолжения не находят свободный worker: все потоки пула стоят в блокирующих вызовах, а I/O-колбэки некому выполнить.
+            **Что.** Starvation: все worker'ы пула заняты блокирующей работой, I/O-продолжениям некому выполниться. `async/await` сам по себе пул не расширяет.
 
-            ## 2. Starvation vs deadlock
-            | | Starvation | Deadlock (классика ASP.NET Framework) |
+            **Где.** Thread pool процесса ASP.NET Core. По умолчанию нет `SynchronizationContext`; классический deadlock на контексте — другой механизм.
+
+            **Когда.** Симптом — рост `threadpool-queue-length` и latency, пока `.Result` / sync I/O держат workers.
+
+            ## 1. Starvation vs deadlock
+
+            | | Starvation | Deadlock (SyncContext) |
             |---|---|---|
-            | Механизм | пул занят blocking-work | `.Result` ждёт контекст, который ждёт тот же поток |
-            | ASP.NET Core | нет SyncContext по умолчанию | реже, но `.GetAwaiter().GetResult()` всё равно вреден |
-            | Симптом | очередь thread pool растёт, latency «внезапно» | полный стоп запроса |
+            | Механизм | пул в blocking-work | `.Result` ждёт контекст, занятый тем же запросом |
+            | ASP.NET Core | типичный | редок: контекста нет |
 
-            ## 3. Диагностика
-            `ThreadPool.GetAvailableThreads`, EventCounter `threadpool-queue-length`, `dotnet-dump` / `dotnet-stack`, `clrthreads`. Ищите `Monitor.Wait`, `Task.Wait`, sync I/O, `lock` вокруг `await` (не компилируется, но эквивалент через `.Result`).
+            ## 2. Диагностика
 
-            ## 4. Code review
-            Запретить `.Result`/`.Wait()` на async API, `Task.Run` «чтобы сделать async» вокруг уже асинхронного I/O, длинный CPU без `Task.Run`/`Channel` на выделенном лимите.
+            `ThreadPool.GetAvailableThreads`, `dotnet-counters` `threadpool-queue-length`, `dotnet-stack`. Ищите `.Result`, `.Wait()`, sync I/O.
+
+            ## 3. Code review
 
             ```csharp
-            // плохо
-            var data = http.GetStringAsync(url).Result;
-
-            // лучше
-            var data = await http.GetStringAsync(url, ct);
+            var data = await http.GetStringAsync(url, ct); // не .Result
             ```
+
+            Запретить `.Result`/`.Wait()` на async API и `Task.Run` вокруг уже асинхронного I/O.
             """
         ),
         (
             "Как ExecutionContext и AsyncLocal<T> протекают через await в ASP.NET Core? Чем это опасно для HttpContext, логирования и tenant-id, и когда Capture/SuppressExecutionContext имеет смысл?",
             """
-            ## 1. ExecutionContext
-            При `await` CLR по умолчанию **захватывает** ExecutionContext: `AsyncLocal`, security, culture, `IHttpContextAccessor` через AsyncLocal.
+            **Что.** При `await` CLR захватывает `ExecutionContext`: `AsyncLocal`, culture, security. `ConfigureAwait(false)` это не отключает.
 
-            ## 2. Утечки
-            Фоновая `Task.Run` без изоляции уносит tenant/user предыдущего запроса. Кэш «синглтон + AsyncLocal» даёт кросс-tenant баги.
+            **Где.** Поток continuation в процессе ASP.NET Core. `IHttpContextAccessor` тоже сидит на AsyncLocal.
 
-            ## 3. Suppress
-            `Task.Factory.StartNew(..., TaskCreationOptions.DenyChildAttach)` не отключает EC. Нужен `ExecutionContext.SuppressFlow()` или явно передать значения аргументами, а не через AsyncLocal.
+            **Когда.** Фоновая `Task.Run` без копии значений уносит tenant предыдущего запроса. `HttpContext` после конца запроса невалиден.
+
+            ## 1. Поток значений
+
+            | Канал | Протекает через await |
+            |---|---|
+            | `AsyncLocal<T>` | да |
+            | `SynchronizationContext` | нет в ASP.NET Core по умолчанию |
+            | `HttpContext` accessor | да, пока запрос жив |
+
+            ## 2. Изоляция
 
             ```csharp
             var tenant = _tenant.Value;
-            _ = Task.Run(() => Process(tenant), ct); // копия значения, не AsyncLocal
+            _ = Task.Run(() => Process(tenant), ct);
             ```
 
-            ## 4. HttpContext
-            Не использовать `HttpContext` после того, как запрос завершился; не захватывать его в singleton. Accessor безопасен только внутри запроса.
+            ## 3. Suppress
 
-            ## 5. Code review
-            Искать `AsyncLocal` в static/singleton, fire-and-forget без копии данных, `ConfigureAwait(false)` как «защиту» от EC (это про SyncContext, не про AsyncLocal).
+            `ExecutionContext.SuppressFlow()` — редкий fire-and-forget. Не хранить `AsyncLocal` в singleton-кэше.
             """
         ),
         (
             "Как устроены поколения GC, LOH и POH в .NET, и как pinned handles / LOH-фрагментация убивают latency сервиса? Что вы измерите перед тем как трогать GCSettings / Server GC?",
             """
-            ## 1. Поколения
-            Gen0/1 — эфемерные; Gen2 — полный обход. Server GC: куча на логический CPU, выше throughput, хуже на маленьком контейнере.
+            **Что.** Поколенческий GC: Gen0/1 эфемерные, Gen2 — полный обход. LOH — объекты ≥ ~85 КБ; POH — pinned.
 
-            ## 2. LOH / POH
-            Объекты ≥ ~85 КБ → LOH, собирается с Gen2. POH — для pinned (GC 5+), чтобы не держать LOH фрагментированным.
+            **Где.** Managed heaps процесса; Server GC — куча на логический CPU.
 
-            ## 3. Прод-симптомы
-            Пилы pause time, рост Gen2, LOH fragmentation, `GC.GetGCMemoryInfo()`. Pinned буферы сокетов без пула.
+            **Когда.** Pause и фрагментация видны на RPS с pinned-буферами и крупными массивами без пула. `GC.Collect` «на всякий случай» не чинит latency.
 
-            ## 4. Что не делать
-            Не выключать GC и не звать `GC.Collect` «на всякий случай». Сначала: аллокации на RPS (`dotnet-counters`, `dotMemory`/`PerfView`), `ArrayPool`/`IMemoryOwner`, `pipeline`/`Span`.
+            ## 1. Куча
+
+            | Область | Порог / роль |
+            |---|---|
+            | Gen0/1 | короткие объекты |
+            | Gen2 | долгожители |
+            | LOH | ≥ ~85 КБ, с Gen2 |
+
+            ## 2. Пул вместо LOH
 
             ```csharp
             var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
             try { /* I/O */ }
             finally { ArrayPool<byte>.Shared.Return(buffer); }
             ```
+
+            ## 3. Замер
+
+            Сначала `dotnet-counters` / `GC.GetGCMemoryInfo()`, потом флаги Server GC. Не трогать `GCSettings` без p99.
             """
         ),
         (
             "Когда Span<T>/stackalloc оправданы в hot path, и какие ограничения ref struct ломают async, итераторы и поля классов? Как не устроить use-after-return буфера на стеке?",
             """
-            ## 1. Зачем Span
-            Срез без копии: парсинг, UTF-8, SIMD. `stackalloc` — без кучи, но лимит стека и опасность побега ссылки.
+            **Что.** `Span<T>` — срез без копии; `stackalloc` — буфер в кадре стека. Это `ref struct`: жить в куче нельзя.
 
-            ## 2. ref struct
-            `Span<T>` нельзя положить в поле класса, в async state machine, в `yield`, в массив. Поэтому `ReadOnlySequence<T>` / `IMemoryOwner<T>` на границе async.
+            **Где.** Только синхронный кадр. Через `await` / поле `class` — `Memory<T>` / `IMemoryOwner<T>`.
 
-            ## 3. Ловушка
-            Возврат `Span` на `stackalloc` из метода — дыра. Держать span только в синхронном кадре.
+            **Когда.** Парсинг, UTF-8, SIMD на hot path. Возврат `Span` на `stackalloc` из метода — use-after-return.
+
+            ## 1. Запреты ref struct
+
+            | Нельзя | Почему |
+            |---|---|
+            | поле `class` | побег в кучу |
+            | `async` / `yield` | state machine в куче |
+            | boxing | объект кучи |
+
+            ## 2. Кадр
 
             ```csharp
             int Sum(ReadOnlySpan<int> xs)
@@ -114,67 +135,88 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             }
             ```
 
-            ## 4. Code review
-            `stackalloc` в цикле на неограниченном размере, `MemoryMarshal` без проверки длины, смешение `Span` и async без копии в `Memory<T>`.
+            ## 3. Code review
+
+            `stackalloc` в цикле без верхней границы и смешение `Span` с async без копии в `Memory<T>`.
             """
         ),
         (
             "Как в EF Core отличить клиентскую фильтрацию от SQL, где N+1 и tracking съедают память, и когда compiled query / AsNoTrackingWithIdentityResolution оправданы? Приведите опасный LINQ, который «выглядит нормально».",
             """
-            ## 1. IQueryable vs клиент
-            Всё, что не транслируется (произвольный метод C#, `DateTime.Now` неаккуратно, навигация после `ToList`) уезжает в память.
+            **Что.** `IQueryable` — дерево `Expression`; не транслируемое уезжает в CLR после материализации.
 
-            ## 2. N+1
-            Ленивые навигации или цикл `foreach` + `await query.Where(x => x.Id == id)` без `Include`/`Select` проекции.
+            **Где.** Провайдер EF / SQL Server vs память процесса после `ToList`/`AsEnumerable`.
 
-            ## 3. Tracking
-            Change tracker держит снимки; на read-only API — `AsNoTracking()`. Identity resolution нужен, если граф сущностей без трекинга, но с повторяющимися ключами.
+            **Когда.** `ToList()` до фильтра, произвольный метод C# в `Where`, цикл с новым запросом на id — N+1 или полная таблица.
+
+            ## 1. Клиент vs SQL
 
             ```csharp
-            // плохо: клиент + полная таблица
-            db.Orders.ToList().Where(o => IsActive(o));
-
-            // лучше: проекция + SQL
+            db.Orders.ToList().Where(o => IsActive(o)); // вся таблица
             await db.Orders.AsNoTracking()
                 .Where(o => o.Status == Status.Active)
                 .Select(o => new OrderListItem(o.Id, o.Total))
                 .ToListAsync(ct);
             ```
 
-            ## 4. Compiled query
-            Горячий путь с постоянной формой LINQ — снимает повторную трансляцию. Не для ад-хок фильтров с динамическим деревом.
+            ## 2. Tracking
+
+            | Режим | Память |
+            |---|---|
+            | tracking | снимки change tracker |
+            | `AsNoTracking()` | read-only API |
+
+            ## 3. Compiled query
+
+            Постоянная форма LINQ на hot path. Не для динамического дерева фильтров.
             """
         ),
         (
             "Как спроектировать outbox (или inbox) вместо распределённой транзакции между БД и брокером? Какие идемпотентность, порядок, at-least-once и дедуп вы заложите, и почему двухфазный commit обычно хуже?",
             """
-            ## 1. Проблема
-            `SaveChanges` + `Publish` не атомарны: сообщение без строки или строка без события.
+            **Что.** `SaveChanges` + `Publish` не атомарны. Outbox: бизнес-строка и запись сообщения в **одной** транзакции БД.
 
-            ## 2. Outbox
-            В одной транзакции БД: бизнес-строка + запись outbox. Отдельный publisher читает outbox и шлёт в брокер, помечает sent.
+            **Где.** Таблица outbox в той же БД, что агрегат; отдельный publisher шлёт в брокер.
 
-            ## 3. Гарантии
-            At-least-once → потребитель идемпотентен (inbox по message-id). Порядок не гарантирован между партициями. Retry с backoff, не бесконечный цикл яда.
+            **Когда.** После commit publisher читает pending и помечает sent. Потребитель — at-least-once + inbox по message-id.
 
-            ## 4. Почему не 2PC
-            DTC хрупкий, долгие блокировки, плохая облачная история. Outbox масштабируется обычной БД.
+            ## 1. Гарантии
 
-            ## 5. Code review
-            «Fire-and-forget publish после SaveChanges», уникальный индекс на inbox, идемпотентный handler, корреляция `trace-id`.
+            | Свойство | Как |
+            |---|---|
+            | at-least-once | retry publisher |
+            | идемпотентность | inbox / уникальный message-id |
+            | порядок | не между партициями |
+
+            ## 2. Почему не 2PC
+
+            DTC держит долгие блокировки и плохо живёт в облаке. Outbox масштабируется обычной БД.
+
+            ## 3. Code review
+
+            ```csharp
+            await db.SaveChangesAsync(ct); // вместе с OutboxRow, не Publish после
+            ```
             """
         ),
         (
             "Чем System.Threading.Channels отличается от BlockingCollection для backpressure между producer и consumer в .NET-сервисе? Когда BoundedChannelFullMode.Wait vs DropOldest, и как отмена и SingleReader влияют на throughput?",
             """
-            ## 1. Channel
-            Асинхронный, без блокировки потока на `await Reader.ReadAsync`. `BlockingCollection` — синхронные `Take`/`Add`, ест worker thread.
+            **Что.** `Channel<T>` — асинхронная очередь: `ReadAsync` не держит worker. `BlockingCollection` — синхронные `Take`/`Add`.
 
-            ## 2. Backpressure
-            Bounded channel: producer ждёт (`Wait`), дропает (`DropOldest`/`DropWrite`) или кидает. Для телеметрии часто DropOldest; для платежей — Wait + лимит, иначе теряем деньги.
+            **Где.** Память процесса между producer и consumer. Bounded channel задаёт backpressure.
 
-            ## 3. Опции
-            `SingleReader`/`SingleWriter` снимают синхронизацию. `AllowSynchronousContinuations` — осторожно (реентрантность).
+            **Когда.** Платежи — `Wait` и лимит (нельзя терять). Телеметрия — часто `DropOldest`. Shutdown: CT + complete writer.
+
+            ## 1. Режимы полной очереди
+
+            | `FullMode` | Эффект |
+            |---|---|
+            | `Wait` | producer ждёт слот |
+            | `DropOldest` | теряем старое |
+            | `DropWrite` | теряем новое |
+
+            ## 2. Опции
 
             ```csharp
             var ch = Channel.CreateBounded<Job>(new BoundedChannelOptions(256)
@@ -184,21 +226,29 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             });
             ```
 
-            ## 4. Отмена
-            Прокидывать `CancellationToken` в Read/Write, complete writer при shutdown, дочитать остаток или явно Drop.
+            ## 3. Отмена
+
+            Прокидывать `CancellationToken` в Read/Write; `SingleReader` снимает лишнюю синхронизацию.
             """
         ),
         (
             "Когда ValueTask оправдан вместо Task, какие инварианты (однократный await, GetResult, IValueTaskSource) ломают код, и как это связано с IValueTaskSource пулами на hot path сокетов?",
             """
-            ## 1. Зачем
-            Снять аллокацию `Task` когда результат часто уже готов (кэш, completed I/O). Hot path Kestrel/Sockets.
+            **Что.** `ValueTask` — struct-awaitable: готовое значение, `Task` или `IValueTaskSource`. Цель — не выделять `Task` на sync-complete.
 
-            ## 2. Инварианты
-            `ValueTask` нельзя await дважды, нельзя `.GetAwaiter().GetResult()` после await, нельзя забыть consume. После `AsTask()` исходный ValueTask больше не трогать.
+            **Где.** Hot path Kestrel/сокеты/`PipeReader`. Публичный API сервиса — чаще `Task`.
 
-            ## 3. IValueTaskSource
-            Объект-источник переиспользуется пулом; повторное использование до завершения await — use-after-free логики.
+            **Когда.** Кэш hit / completed I/O после замера Gen0. Повторный await pooled-слота — чужие данные.
+
+            ## 1. Контракт
+
+            | Действие | ValueTask |
+            |---|---|
+            | await дважды | запрещён |
+            | `AsTask()` | исходный больше не трогать |
+            | consume | ровно один раз |
+
+            ## 2. Пример
 
             ```csharp
             ValueTask<int> ReadAsync() => _cache.TryGet(out var n)
@@ -206,8 +256,9 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
                 : new ValueTask<int>(LoadAsync());
             ```
 
-            ## 4. Правило
-            Публичный API библиотеки — чаще `Task`. `ValueTask` — измеренный hot path. Не «оптимизировать всё».
+            ## 3. Правило
+
+            `IValueTaskSource` пулится; не копить незавершённые ValueTask. Без профиля — `Task`.
             """
         )
     ];
@@ -317,7 +368,8 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         CancellationToken cancellationToken)
     {
         var text = RequireText(request.Text, "Текст вопроса не может быть пустым.");
-        var expected = RequireText(request.ExpectedAnswer, "Эталонный ответ не может быть пустым.");
+        var expected = BankMarkdown.Normalize(
+            RequireText(request.ExpectedAnswer, "Эталонный ответ не может быть пустым."));
         var nicheId = string.IsNullOrWhiteSpace(request.NicheId) ? "csharp" : request.NicheId.Trim();
         var niche = await db.Niches.FirstOrDefaultAsync(x => x.Id == nicheId, cancellationToken)
             ?? throw new InvalidOperationException("Ниша не найдена.");
@@ -353,7 +405,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         if (!llm.IsConfigured)
         {
-            throw new InvalidOperationException("Нет API-ключа LLM. Задайте CURSOR_API_KEY (user-secrets).");
+            throw new InvalidOperationException("Нет API-ключа LLM. Задайте XaI:ApiKey (user-secrets) или CURSOR_API_KEY.");
         }
 
         var raw = await llm.CompleteAsync(
@@ -364,11 +416,11 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             Отвечай ТОЛЬКО JSON без обёртки:
             {"expectedAnswer":"полный эталон Markdown"}
 
-            expectedAnswer обязателен и той же глубины, что эталоны банка Data/*.md:
+            expectedAnswer — глубина 3, как эталоны банка Data/*.md:
             1) Сразу **Что.** **Где.** **Когда.** (механизм, место, момент исполнения).
-            2) Затем ## 1. … ## 6. (не меньше шести разделов).
-            3) Минимум одна таблица Markdown и один блок ```csharp.
-            4) Инварианты и failure modes. Длинный текст (тысячи символов), не абзац.
+            2) Ровно три раздела ## 1. ## 2. ## 3. Не больше.
+            3) Одна небольшая таблица GFM и один небольшой блок ```csharp (весь код только в заборе, без «голого» C# в прозе).
+            4) Технический русский, без лозунгов. Кратко и точно, не тысяча строк.
             """,
             $"Ниша: {niche.Name}. Вопрос:\n{text}",
             cancellationToken);
@@ -380,13 +432,14 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         var expected = "";
         var parsed = TryParseExpectedOnly(raw, out expected);
+        expected = BankMarkdown.Normalize(expected);
         if (!parsed || !IsBankDepthExpected(expected))
         {
             logger.LogWarning(
                 "Генерация эталона: LLM не дал банк-глубину (len={Length}).",
                 expected.Length);
             throw new InvalidOperationException(
-                "LLM не вернул эталон нужной глубины (Что/Где/Когда, шесть разделов, csharp). Смотрите лог опроса агента.");
+                "LLM не вернул эталон глубины 3 (Что/Где/Когда, три раздела, таблица, csharp). Смотрите лог CLI.");
         }
 
         var existing = await FindBankQuestionAsync(nicheId, text, cancellationToken);
@@ -409,7 +462,8 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         CancellationToken cancellationToken)
     {
         var text = RequireText(request.Text, "Текст вопроса не может быть пустым.");
-        var expected = RequireText(request.ExpectedAnswer, "Эталонный ответ не может быть пустым.");
+        var expected = BankMarkdown.Normalize(
+            RequireText(request.ExpectedAnswer, "Эталонный ответ не может быть пустым."));
         var question = await db.Questions.Include(x => x.Niche)
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
             ?? throw new InvalidOperationException("Вопрос не найден.");
@@ -502,10 +556,12 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         var diagnostics = llm.Diagnostics;
         logger.LogInformation(
-            "Новый вопрос: llmConfigured={Configured} keySource={KeySource} provider={Provider} CURSOR_API_KEY={Cursor} CURSOR_AGENT_ID={Agent} CURSOR_REPO_URL={Repo} OPENAI_API_KEY={OpenAi} LEARNIT_LLM_API_KEY={LearnIt} alreadyShown={ShownCount}",
+            "Новый вопрос: llmConfigured={Configured} keySource={KeySource} provider={Provider} route={Route} XaI:ApiKey={Xai} CURSOR_API_KEY={Cursor} CURSOR_AGENT_ID={Agent} CURSOR_REPO_URL={Repo} OPENAI_API_KEY={OpenAi} LEARNIT_LLM_API_KEY={LearnIt} alreadyShown={ShownCount}",
             diagnostics.IsConfigured,
             diagnostics.KeySourceName ?? "none",
             diagnostics.ProviderName,
+            diagnostics.LlmRoute,
+            diagnostics.XaiApiKeyPresent ? "present" : "absent",
             diagnostics.CursorApiKeyPresent ? "present" : "absent",
             diagnostics.CursorAgentIdPresent ? "present" : "absent",
             diagnostics.CursorRepoUrlPresent ? "present" : "absent",
@@ -523,6 +579,10 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
                     contextQuestion,
                     used.Concat(bankTexts).ToList(),
                     cancellationToken);
+            }
+            catch (LlmCanceledException)
+            {
+                throw;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -553,7 +613,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         else
         {
             logger.LogInformation(
-                "Новый вопрос: LLM не вызывался — ключ не задан (проверены CURSOR_API_KEY, OPENAI_API_KEY, LEARNIT_LLM_API_KEY). Запасной вопрос из банка.");
+                "Новый вопрос: LLM не вызывался — ключ не задан (проверены XaI:ApiKey, CURSOR_API_KEY, OPENAI_API_KEY, LEARNIT_LLM_API_KEY). Запасной вопрос из банка.");
         }
 
         var fallback = BuildUniqueFallback(niche.Questions, contextQuestion, usedSet);
@@ -565,7 +625,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         var note = llm.IsConfigured
             ? $"{diagnostics.ProviderName} не успел или не дал уникальный вопрос. Показан запасной вопрос."
-            : "Ключ API не задан (CURSOR_API_KEY, OPENAI_API_KEY или LEARNIT_LLM_API_KEY). LLM не вызывался. Показан запасной вопрос в том же контексте.";
+            : "Ключ API не задан (XaI:ApiKey, CURSOR_API_KEY, OPENAI_API_KEY или LEARNIT_LLM_API_KEY). LLM не вызывался. Показан запасной вопрос в том же контексте.";
         logger.LogInformation("Новый вопрос: запасной шаблон, sourceQuestionId={SourceId}", fallback.Value.SourceId);
         return (fallback.Value.Text, note, fallback.Value.SourceId, fallback.Value.Expected);
     }
@@ -587,19 +647,18 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             Отвечай ТОЛЬКО JSON без обёртки:
             {"question":"один новый вопрос на русском","expectedAnswer":"полный эталон Markdown"}
 
-            question без expectedAnswer НЕДОПУСТИМ. expectedAnswer обязателен и должен быть таким же подробным, как эталоны банка (LinqDeferredAnswer.md и остальные Data/*.md).
+            question без expectedAnswer НЕДОПУСТИМ. expectedAnswer — та же глубина 3, что эталоны банка Data/*.md (LinqDeferredAnswer.md).
 
             Структура expectedAnswer строго:
             1) Сразу после заголовка три абзаца:
                **Что.** механизм / тип / контракт (не метафора).
-               **Где.** процесс, куча/стек/куча поколений, SQL, kernel, поток.
+               **Где.** процесс, куча/стек, SQL, kernel, поток.
                **Когда.** момент исполнения или критерий применения.
-            2) Затем полные разделы ## 1. … ## 6. (не меньше шести).
-            3) Минимум одна таблица Markdown и минимум один блок ```csharp с компилируемым фрагментом.
-            4) Инварианты, failure modes, аллокации/потоки/SQL vs CLR — не краткий абзац.
-            5) Объём: длинный Markdown (тысячи символов), сопоставимый с банком. Не «краткий ответ», не список тезисов без кода.
+            2) Ровно три раздела ## 1. ## 2. ## 3. Не шесть, не лонгрид.
+            3) Одна небольшая таблица GFM и один небольшой блок ```csharp. Весь код только внутри ```csharp, без фрагментов в прозе.
+            4) Технический русский, без лозунгов. Кратко: сотни символов, не тысячи.
 
-            Вопрос — production: CLR/runtime, GC, память, threading, async, EF/SQL, границы сервисов, backpressure, дампы/метрики.
+            Вопрос — production: CLR/runtime, GC, память, threading, async, EF/SQL, границы сервисов.
 
             ЗАПРЕЩЕНО:
             - пустой или короткий expectedAnswer;
@@ -618,6 +677,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
         if (TryParseGenerated(raw, out var parsed))
         {
+            parsed = (parsed.Question, BankMarkdown.Normalize(parsed.Expected));
             if (IsBankDepthExpected(parsed.Expected))
             {
                 return parsed;
@@ -674,7 +734,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         {
             var raw = await llm.CompleteAsync(
                 """
-                Ты — экзаменатор Senior/Staff .NET. Эталоны банка начинаются с Что/Где/Когда, затем механизмы, таблицы, код.
+                Ты — экзаменатор Senior/Staff .NET. Эталоны банка — глубина 3: Что/Где/Когда, три раздела, таблица, csharp.
                 Сначала проверь тезис: точные определения (механизм, место в runtime/процессе, момент исполнения). Без что/где/когда — не выше partial.
                 Лозунги без терминов CLR/API — incorrect или partial.
                 Дальше: инварианты, failure modes, аллокации, потоки, SQL vs CLR.
@@ -694,13 +754,13 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         }
         else
         {
-            logger.LogInformation("Оценка: пропущена — нет CURSOR_API_KEY / OPENAI_API_KEY. Локальная эвристика.");
+            logger.LogInformation("Оценка: пропущена — нет XaI:ApiKey / CURSOR_API_KEY / OPENAI_API_KEY. Локальная эвристика.");
         }
 
         var heuristic = GradeByKeywords(answer, keywords);
         var prefix = llm.IsConfigured
             ? $"{llm.Diagnostics.ProviderName} недоступен, использована локальная эвристика. "
-            : "Нет API-ключа (CURSOR_API_KEY), использована локальная эвристика. ";
+            : "Нет API-ключа (XaI:ApiKey / CURSOR_API_KEY), использована локальная эвристика. ";
         return (heuristic.Status, prefix + heuristic.Text, false);
     }
 
@@ -843,7 +903,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
 
     internal static bool IsBankDepthExpected(string expected)
     {
-        if (string.IsNullOrWhiteSpace(expected) || expected.Length < 800)
+        if (string.IsNullOrWhiteSpace(expected) || expected.Length < 350)
         {
             return false;
         }
@@ -854,7 +914,8 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             && expected.Contains("**Когда.", StringComparison.Ordinal);
         var headings = Regex.Matches(expected, @"^##\s+", RegexOptions.Multiline).Count;
         var hasCsharp = expected.Contains("```csharp", StringComparison.Ordinal);
-        return hasThesis && headings >= 6 && hasCsharp;
+        var hasTable = expected.Contains("|---", StringComparison.Ordinal);
+        return hasThesis && headings >= 3 && headings <= 4 && hasCsharp && hasTable;
     }
 
     private static string TrimQuestion(string text) => text.Trim().TrimEnd('?').Trim();
@@ -897,7 +958,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
             Id = Guid.NewGuid(),
             NicheId = niche.Id,
             Text = text.Trim(),
-            ExpectedAnswer = expected.Trim(),
+            ExpectedAnswer = BankMarkdown.Normalize(expected.Trim()),
             Keywords = ""
         };
         db.Questions.Add(question);

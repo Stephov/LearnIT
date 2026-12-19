@@ -25,7 +25,9 @@ public sealed class CursorCliAgentClient(
         CursorRepoUrlPresent: settings.CursorRepoUrlPresent,
         KeySourceName: settings.CursorKeyPresent ? LlmEnvironment.CursorApiKey : null,
         Model: settings.CursorModel ?? "default",
-        BaseUrl: settings.CursorCliPath);
+        BaseUrl: settings.CursorCliPath,
+        XaiApiKeyPresent: settings.XaiKeyPresent,
+        LlmRoute: settings.LlmRoute);
 
     public async Task<string?> CompleteAsync(string systemPrompt, string userPrompt, CancellationToken cancellationToken = default)
     {
@@ -62,7 +64,8 @@ public sealed class CursorCliAgentClient(
             settings.CursorPollSeconds,
             settings.CursorModel ?? "default");
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var runToken = session.StartRun(cancellationToken);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(runToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(settings.CursorPollSeconds));
 
         try
@@ -97,7 +100,13 @@ public sealed class CursorCliAgentClient(
                 elapsed);
             return string.IsNullOrWhiteSpace(result) ? null : result;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (session.WasCanceled || cancellationToken.IsCancellationRequested)
+        {
+            session.SetPhase("canceled", "CANCELED");
+            logger.LogInformation("Cursor CLI canceled by user elapsed={Elapsed}s.", session.FreezeElapsed());
+            throw new LlmCanceledException();
+        }
+        catch (OperationCanceledException)
         {
             session.SetPhase("timeout", "CLI");
             var elapsed = session.FreezeElapsed();
@@ -122,6 +131,7 @@ public sealed class CursorCliAgentClient(
                 session.FreezeElapsed(),
                 snap.Phase,
                 snap.RunStatus ?? "");
+            session.FinishRun();
         }
     }
 

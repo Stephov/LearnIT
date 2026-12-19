@@ -9,9 +9,11 @@ public sealed class CursorAgentSession
     private string? _runId;
     private string _phase = "idle";
     private string? _runStatus;
-    private int _budgetSeconds = 18000;
+    private int _budgetSeconds = 180;
     private DateTime _startedUtc = DateTime.UtcNow;
     private int? _frozenElapsed;
+    private CancellationTokenSource? _runCts;
+    private bool _canceled;
 
     public string? AgentId
     {
@@ -92,10 +94,71 @@ public sealed class CursorAgentSession
                 _runStatus = runStatus;
             }
 
-            if (phase is "finished" or "timeout" or "error")
+            if (phase is "finished" or "timeout" or "error" or "canceled")
             {
                 FreezeElapsedLocked();
             }
+        }
+    }
+
+    public CancellationToken StartRun(CancellationToken external)
+    {
+        lock (_gate)
+        {
+            TryCancelLocked();
+            _runCts?.Dispose();
+            _canceled = false;
+            _runCts = CancellationTokenSource.CreateLinkedTokenSource(external);
+            return _runCts.Token;
+        }
+    }
+
+    public bool RequestCancel()
+    {
+        lock (_gate)
+        {
+            if (_runCts is null)
+            {
+                return false;
+            }
+
+            _canceled = true;
+            _phase = "canceling";
+            _runStatus = "CANCELED";
+            TryCancelLocked();
+            return true;
+        }
+    }
+
+    public bool WasCanceled
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _canceled;
+            }
+        }
+    }
+
+    public void FinishRun()
+    {
+        lock (_gate)
+        {
+            _runCts?.Dispose();
+            _runCts = null;
+        }
+    }
+
+    private void TryCancelLocked()
+    {
+        try
+        {
+            _runCts?.Cancel();
+        }
+        catch
+        {
+            /* already disposed */
         }
     }
 

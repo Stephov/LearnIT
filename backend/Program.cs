@@ -21,7 +21,7 @@ builder.Services.AddTransient<OutboundHttpLoggingHandler>();
 builder.Services.AddSingleton<CursorCliAgentClient>();
 builder.Services.AddHttpClient<OpenAiCompatibleLlmClient>(client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(20);
+    client.Timeout = TimeSpan.FromSeconds(Math.Max(llmSettings.XaiTimeoutSeconds + 10, 70));
 }).AddHttpMessageHandler<OutboundHttpLoggingHandler>();
 builder.Services.AddScoped<ILlmClient, CompositeLlmClient>();
 builder.Services.AddScoped<InterviewService>();
@@ -49,14 +49,18 @@ using (var scope = app.Services.CreateScope())
     var llm = scope.ServiceProvider.GetRequiredService<ILlmClient>();
     var d = llm.Diagnostics;
     app.Logger.LogInformation(
-        "LLM startup: route=cursor-cli configured={Configured} provider={Provider} CURSOR_API_KEY={Cursor} OPENAI_API_KEY={OpenAi} LEARNIT_LLM_API_KEY={LearnIt} keySource={KeySource} model={Model} cliPath={CliPath} timeout={Timeout}s (key values are not logged)",
+        "LLM startup: route={Route} configured={Configured} provider={Provider} XaI:ApiKey={Xai} CURSOR_API_KEY={Cursor} OPENAI_API_KEY={OpenAi} LEARNIT_LLM_API_KEY={LearnIt} keySource={KeySource} model={Model} xaiBaseUrl={XaiBase} xaiTimeout={XaiTimeout}s cliPath={CliPath} cursorTimeout={Timeout}s (key values are not logged)",
+        d.LlmRoute,
         d.IsConfigured,
         d.ProviderName,
+        d.XaiApiKeyPresent ? "present" : "absent",
         d.CursorApiKeyPresent ? "present" : "absent",
         d.OpenAiApiKeyPresent ? "present" : "absent",
         d.LearnItLlmApiKeyPresent ? "present" : "absent",
         d.KeySourceName ?? "none",
         d.Model,
+        llmSettings.XaiBaseUrl,
+        llmSettings.XaiTimeoutSeconds,
         llmSettings.CursorCliPath,
         llmSettings.CursorPollSeconds);
 }
@@ -77,13 +81,17 @@ app.MapGet("/api/health", (ILlmClient llm) =>
         openAiApiKeyPresent = d.OpenAiApiKeyPresent,
         learnItLlmApiKeyPresent = d.LearnItLlmApiKeyPresent,
         cursorApiKeyPresent = d.CursorApiKeyPresent,
+        xaiApiKeyPresent = d.XaiApiKeyPresent,
         cursorAgentIdPresent = d.CursorAgentIdPresent,
         cursorRepoUrlPresent = d.CursorRepoUrlPresent,
         cursorPollSeconds = llmSettings.CursorPollSeconds,
-        llmRoute = "cursor-cli",
+        xaiTimeoutSeconds = llmSettings.XaiTimeoutSeconds,
+        llmRoute = d.LlmRoute,
         cursorCliPath = llmSettings.CursorCliPath,
         model = d.Model,
-        baseUrl = d.BaseUrl
+        baseUrl = d.BaseUrl,
+        xaiBaseUrl = llmSettings.XaiBaseUrl,
+        xaiModel = llmSettings.XaiModel
     });
 });
 

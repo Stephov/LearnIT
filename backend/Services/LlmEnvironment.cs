@@ -5,6 +5,8 @@ public static class LlmEnvironment
     public const string OpenAiApiKey = "OPENAI_API_KEY";
     public const string LearnItLlmApiKey = "LEARNIT_LLM_API_KEY";
     public const string CursorApiKey = "CURSOR_API_KEY";
+    public const string XaiApiKey = "XAI_API_KEY";
+    public const string XaiApiKeyConfig = "XaI:ApiKey";
     public const string CursorAgentId = "CURSOR_AGENT_ID";
     public const string CursorRepoUrl = "CURSOR_REPO_URL";
     public const string CursorRepoRef = "CURSOR_REPO_REF";
@@ -38,6 +40,7 @@ public static class LlmEnvironment
 public sealed class LlmSettings
 {
     public required string? CursorApiKey { get; init; }
+    public required string? XaiApiKey { get; init; }
     public required string? OpenAiApiKey { get; init; }
     public required string? LearnItLlmApiKey { get; init; }
     public required string? CursorAgentId { get; init; }
@@ -47,19 +50,48 @@ public sealed class LlmSettings
     public required string CursorBaseUrl { get; init; }
     public required string? OpenAiBaseUrl { get; init; }
     public required string OpenAiModel { get; init; }
+    public required string XaiBaseUrl { get; init; }
+    public required string XaiModel { get; init; }
+    public required int XaiTimeoutSeconds { get; init; }
     public required int CursorPollSeconds { get; init; }
     public required string CursorCliPath { get; init; }
     public required string? CursorCliWorkspace { get; init; }
 
     public bool CursorKeyPresent => !string.IsNullOrWhiteSpace(CursorApiKey);
+    public bool XaiKeyPresent => !string.IsNullOrWhiteSpace(XaiApiKey);
     public bool OpenAiCompatibleKeyPresent =>
         !string.IsNullOrWhiteSpace(OpenAiApiKey) || !string.IsNullOrWhiteSpace(LearnItLlmApiKey);
-    public bool AnyKeyPresent => CursorKeyPresent || OpenAiCompatibleKeyPresent;
+    public bool AnyKeyPresent => XaiKeyPresent || CursorKeyPresent || OpenAiCompatibleKeyPresent;
     public bool CursorAgentIdPresent => !string.IsNullOrWhiteSpace(CursorAgentId);
     public bool CursorRepoUrlPresent => !string.IsNullOrWhiteSpace(CursorRepoUrl);
 
+    public string LlmRoute
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (XaiKeyPresent)
+            {
+                parts.Add("xai-http");
+            }
+
+            if (CursorKeyPresent)
+            {
+                parts.Add("cursor-cli");
+            }
+
+            if (OpenAiCompatibleKeyPresent)
+            {
+                parts.Add("openai-http");
+            }
+
+            return parts.Count == 0 ? "none" : string.Join(" -> ", parts);
+        }
+    }
+
     public string? KeySourceName =>
-        CursorKeyPresent ? LlmEnvironment.CursorApiKey
+        XaiKeyPresent ? LlmEnvironment.XaiApiKeyConfig
+        : CursorKeyPresent ? LlmEnvironment.CursorApiKey
         : !string.IsNullOrWhiteSpace(OpenAiApiKey) ? LlmEnvironment.OpenAiApiKey
         : !string.IsNullOrWhiteSpace(LearnItLlmApiKey) ? LlmEnvironment.LearnItLlmApiKey
         : null;
@@ -74,6 +106,10 @@ public sealed class LlmSettings
         return new LlmSettings
         {
             CursorApiKey = cursorKey,
+            XaiApiKey = First(
+                Environment.GetEnvironmentVariable(LlmEnvironment.XaiApiKey),
+                configuration[LlmEnvironment.XaiApiKeyConfig],
+                configuration["XaI:ApiKey"]),
             OpenAiApiKey = First(
                 Environment.GetEnvironmentVariable(LlmEnvironment.OpenAiApiKey),
                 configuration[LlmEnvironment.OpenAiApiKey]),
@@ -108,6 +144,13 @@ public sealed class LlmSettings
                 Environment.GetEnvironmentVariable("OPENAI_MODEL"),
                 Environment.GetEnvironmentVariable("LEARNIT_LLM_MODEL"),
                 configuration["Llm:Model"]) ?? "gpt-4o-mini",
+            XaiBaseUrl = First(
+                Environment.GetEnvironmentVariable("XAI_BASE_URL"),
+                configuration["XaI:BaseUrl"]) ?? "https://api.x.ai/v1",
+            XaiModel = First(
+                Environment.GetEnvironmentVariable("XAI_MODEL"),
+                configuration["XaI:Model"]) ?? "grok-4-latest",
+            XaiTimeoutSeconds = ReadXaiTimeout(configuration, ReadPollSeconds(configuration)),
             CursorPollSeconds = ReadPollSeconds(configuration),
             CursorCliPath = First(
                 Environment.GetEnvironmentVariable("CURSOR_CLI_PATH"),
@@ -129,10 +172,24 @@ public sealed class LlmSettings
             configuration["Cursor:PollSeconds"]);
         if (!int.TryParse(raw, out var poll))
         {
-            poll = 18000;
+            poll = 180;
         }
 
         return Math.Clamp(poll, 45, 86400);
+    }
+
+    private static int ReadXaiTimeout(IConfiguration configuration, int cursorPollSeconds)
+    {
+        var raw = First(
+            Environment.GetEnvironmentVariable("XAI_TIMEOUT_SECONDS"),
+            configuration["XaI:TimeoutSeconds"]);
+        if (!int.TryParse(raw, out var timeout))
+        {
+            timeout = 60;
+        }
+
+        timeout = Math.Clamp(timeout, 10, 300);
+        return Math.Min(timeout, cursorPollSeconds);
     }
 
     private static string? First(params string?[] values) =>
@@ -149,4 +206,6 @@ public sealed record LlmDiagnostics(
     bool CursorRepoUrlPresent,
     string? KeySourceName,
     string Model,
-    string BaseUrl);
+    string BaseUrl,
+    bool XaiApiKeyPresent,
+    string LlmRoute);

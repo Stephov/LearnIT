@@ -30,6 +30,7 @@ public static class HttpLogSanitizer
         redacted = Regex.Replace(redacted, "(?i)(api[_-]?key[\"']?\\s*[:=]\\s*[\"']?)[^\\\"'\\s]+", "$1[redacted]");
         redacted = Regex.Replace(redacted, "crsr_[A-Za-z0-9]+", "crsr_[redacted]");
         redacted = Regex.Replace(redacted, "sk-[A-Za-z0-9]+", "sk-[redacted]");
+        redacted = Regex.Replace(redacted, "(?i)xai-[A-Za-z0-9._-]+", "xai-[redacted]");
         return redacted;
     }
 }

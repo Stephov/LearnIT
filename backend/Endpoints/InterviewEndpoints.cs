@@ -64,6 +64,12 @@ public static class InterviewEndpoints
 
         api.MapGet("/llm/progress", (CursorAgentSession session) => Results.Ok(session.Snapshot()));
 
+        api.MapPost("/llm/abort", (CursorAgentSession session) =>
+        {
+            var canceled = session.RequestCancel();
+            return Results.Ok(new { ok = true, canceled });
+        });
+
         api.MapPost("/questions/generate-expected", async (GenerateExpectedRequest? body, InterviewService interview, CancellationToken ct) =>
         {
             if (body is null || string.IsNullOrWhiteSpace(body.Text))

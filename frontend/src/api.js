@@ -8,20 +8,32 @@ async function readJson(response) {
   return data;
 }
 
-async function fetchWithTimeout(url, options, timeoutMs, timeoutMessage) {
+async function fetchWithTimeout(url, options, timeoutMs, timeoutMessage, externalSignal) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort("timeout"), timeoutMs);
+  const onExternalAbort = () => controller.abort("user");
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort("user");
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
   try {
     return await readJson(
       await fetch(url, { ...options, signal: controller.signal })
     );
   } catch (err) {
     if (err?.name === "AbortError") {
+      if (externalSignal?.aborted || controller.signal.reason === "user") {
+        throw new Error("Генерация прервана.");
+      }
       throw new Error(timeoutMessage);
     }
     throw err;
   } finally {
     clearTimeout(timer);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
   }
 }
 
@@ -37,7 +49,14 @@ export async function getNiches() {
   return readJson(await fetch("/api/niches"));
 }
 
-export async function selectQuestion(nicheId, generateNew, contextQuestion, questionId, timeoutMs = 15000) {
+export async function selectQuestion(
+  nicheId,
+  generateNew,
+  contextQuestion,
+  questionId,
+  timeoutMs = 205000,
+  signal
+) {
   return fetchWithTimeout(
     "/api/questions/select",
     {
@@ -52,12 +71,13 @@ export async function selectQuestion(nicheId, generateNew, contextQuestion, ques
     },
     generateNew ? timeoutMs : Math.min(timeoutMs, 20000),
     generateNew
-      ? "Генерация слишком долгая. Если агент ещё RUNNING — подождите и нажмите ещё раз, run не отменяется."
-      : "Запрос слишком долгий. Попробуйте ещё раз."
+      ? "Генерация слишком долгая. Нажмите «Прервать», если агент завис."
+      : "Запрос слишком долгий. Попробуйте ещё раз.",
+    signal
   );
 }
 
-export async function generateExpected(nicheId, text, timeoutMs = 18025000) {
+export async function generateExpected(nicheId, text, timeoutMs = 205000, signal) {
   return fetchWithTimeout(
     "/api/questions/generate-expected",
     {
@@ -66,11 +86,20 @@ export async function generateExpected(nicheId, text, timeoutMs = 18025000) {
       body: JSON.stringify({ nicheId, text })
     },
     timeoutMs,
-    "Генерация ответа слишком долгая. Если агент ещё RUNNING — подождите и нажмите ещё раз, run не отменяется."
+    "Генерация ответа слишком долгая. Нажмите «Прервать», если агент завис.",
+    signal
   );
 }
 
-export async function submitAnswer(attemptId, answer, timeoutMs = 18025000) {
+export async function abortLlm() {
+  try {
+    await fetch("/api/llm/abort", { method: "POST" });
+  } catch {
+    /* best-effort: HTTP abort still cancels the in-flight request */
+  }
+}
+
+export async function submitAnswer(attemptId, answer, timeoutMs = 205000) {
   return fetchWithTimeout(
     `/api/attempts/${attemptId}/answer`,
     {

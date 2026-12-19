@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  abortLlm,
   createBankQuestion,
   deleteBankQuestion,
   generateExpected,
@@ -32,16 +33,20 @@ function progressLabel(progress) {
   let phase = "Cursor CLI";
   if (progress.phase === "cli" || run === "CLI") {
     phase = "Cursor CLI выполняется";
+  } else if (run === "XAI") {
+    phase = "xAI HTTP";
   } else if (progress.phase === "creating" || run === "CREATING") {
-    phase = "Запуск CLI";
+    phase = "Запуск LLM";
   } else if (progress.phase === "running" || run === "RUNNING") {
-    phase = "Cursor CLI выполняется";
+    phase = "LLM выполняется";
   } else if (progress.phase === "polling") {
     phase = "Опрос статуса";
   } else if (progress.phase === "canceling") {
     phase = "Отмена leftover run";
   } else if (progress.phase === "timeout") {
     phase = "Таймаут";
+  } else if (progress.phase === "canceled" || run === "CANCELED") {
+    return `Прервано за ${formatElapsed(progress.elapsedSeconds)}.`;
   } else if (progress.phase === "finished") {
     return `Готово за ${formatElapsed(progress.elapsedSeconds)}.`;
   } else if (progress.phase === "error") {
@@ -77,16 +82,19 @@ export default function App() {
   const [verdict, setVerdict] = useState(null);
   const [expected, setExpected] = useState(null);
   const [bank, setBank] = useState([]);
-  const [showBank, setShowBank] = useState(false);
-  const [drafts, setDrafts] = useState({});
   const [addMode, setAddMode] = useState(false);
+  const [editMode, setEditMode] = useState(false);
   const [addQuestion, setAddQuestion] = useState("");
   const [addExpected, setAddExpected] = useState("");
+  const [editQuestion, setEditQuestion] = useState("");
+  const [editExpected, setEditExpected] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [statusHint, setStatusHint] = useState("");
   const [progress, setProgress] = useState(null);
-  const [pollSeconds, setPollSeconds] = useState(18000);
+  const [pollSeconds, setPollSeconds] = useState(180);
+  const [canAbort, setCanAbort] = useState(false);
+  const abortRef = useRef(null);
 
   const nicheName = useMemo(
     () => niches.find((n) => n.id === niche)?.name || "C#",
@@ -146,25 +154,13 @@ export default function App() {
 
   useEffect(() => {
     getQuestionBank(niche)
-      .then((list) => {
-        setBank(list);
-        setDrafts(draftsFromBank(list));
-      })
+      .then((list) => setBank(list))
       .catch((err) => setError(err.message));
   }, [niche]);
-
-  function draftsFromBank(list) {
-    const next = {};
-    for (const item of list) {
-      next[item.id] = { text: item.text, expectedAnswer: item.expectedAnswer };
-    }
-    return next;
-  }
 
   async function reloadBank() {
     const list = await getQuestionBank(niche);
     setBank(list);
-    setDrafts(draftsFromBank(list));
     return list;
   }
 
@@ -174,7 +170,22 @@ export default function App() {
     setExpected(null);
   }
 
+  function beginAbortable() {
+    abortRef.current?.abort();
+    abortRef.current = new AbortController();
+    setCanAbort(true);
+    return abortRef.current.signal;
+  }
+
+  async function onAbortGenerate() {
+    abortRef.current?.abort();
+    setStatusHint("Прерывание cursor-agent…");
+    await abortLlm();
+  }
+
   async function finishLlmCall(keepElapsed) {
+    setCanAbort(false);
+    abortRef.current = null;
     if (!keepElapsed) {
       setBusy(false);
       setStatusHint("");
@@ -184,7 +195,9 @@ export default function App() {
     try {
       const last = await getLlmProgress();
       setProgress(last);
-      if (Number.isFinite(last?.elapsedSeconds)) {
+      if (last?.phase === "canceled" || (last?.runStatus || "").toUpperCase() === "CANCELED") {
+        setStatusHint(`Прервано за ${formatElapsed(last.elapsedSeconds)}.`);
+      } else if (Number.isFinite(last?.elapsedSeconds)) {
         setStatusHint(`Готово за ${formatElapsed(last.elapsedSeconds)}.`);
       }
     } catch {
@@ -199,20 +212,23 @@ export default function App() {
     setError("");
     setStatusHint(
       generateNew
-        ? `Генерация через Cursor CLI (лимит ~${pollSeconds} с).`
+        ? `Генерация: xAI HTTP, затем Cursor CLI при сбое (лимит CLI ~${pollSeconds} с). «Прервать» отменяет запрос.`
         : ""
     );
     resetAttemptFields();
+    const signal = generateNew ? beginAbortable() : null;
     try {
       const question = await selectQuestion(
         niche,
         generateNew,
         current?.text,
         questionId,
-        llmTimeoutMs
+        llmTimeoutMs,
+        signal
       );
       setCurrent(question);
       setAddMode(false);
+      setEditMode(false);
       await reloadBank();
     } catch (err) {
       setError(err.message);
@@ -229,12 +245,12 @@ export default function App() {
     setError("");
     setCurrent(null);
     resetAttemptFields();
-    setShowBank(false);
     setAddMode(false);
+    setEditMode(false);
   }
 
   async function onSubmitAnswer() {
-    if (addMode || !current || !answer.trim()) {
+    if (addMode || editMode || !current || !answer.trim()) {
       return;
     }
     setBusy(true);
@@ -250,7 +266,7 @@ export default function App() {
   }
 
   async function onShowExpected() {
-    if (!current || addMode) {
+    if (!current || addMode || editMode) {
       return;
     }
     setBusy(true);
@@ -265,21 +281,9 @@ export default function App() {
     }
   }
 
-  async function onShowBank() {
-    setBusy(true);
-    setError("");
-    try {
-      await reloadBank();
-      setShowBank(true);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   function onStartAdd() {
     setAddMode(true);
+    setEditMode(false);
     setAddQuestion("");
     setAddExpected("");
     setError("");
@@ -293,6 +297,36 @@ export default function App() {
     setError("");
   }
 
+  async function onStartEdit() {
+    if (!current?.bankQuestionId) {
+      setError("Выберите вопрос из банка, чтобы изменить его.");
+      return;
+    }
+    const item = bank.find((b) => b.id === current.bankQuestionId);
+    let expectedText = item?.expectedAnswer || "";
+    if (!expectedText.trim() && current.attemptId) {
+      try {
+        const result = await getExpectedAnswer(current.attemptId);
+        expectedText = result.expectedAnswer || "";
+      } catch {
+        /* keep empty; user can type */
+      }
+    }
+    setEditMode(true);
+    setAddMode(false);
+    setEditQuestion(current.text || item?.text || "");
+    setEditExpected(expectedText);
+    setError("");
+    resetAttemptFields();
+  }
+
+  function onCancelEdit() {
+    setEditMode(false);
+    setEditQuestion("");
+    setEditExpected("");
+    setError("");
+  }
+
   async function onGenerateExpected() {
     const text = addQuestion.trim();
     if (!addMode || !text) {
@@ -302,10 +336,12 @@ export default function App() {
 
     setBusy(true);
     setError("");
-    setStatusHint(`Генерация ответа через Cursor CLI (лимит ~${pollSeconds} с).`);
+    setStatusHint(`Генерация ответа: xAI HTTP, затем Cursor CLI при сбое (лимит CLI ~${pollSeconds} с). «Прервать» отменяет запрос.`);
+    const signal = beginAbortable();
     try {
-      const saved = await generateExpected(niche, text, llmTimeoutMs);
+      const saved = await generateExpected(niche, text, llmTimeoutMs, signal);
       setAddMode(false);
+      setEditMode(false);
       setAddQuestion("");
       setAddExpected("");
       resetAttemptFields();
@@ -330,6 +366,7 @@ export default function App() {
     try {
       const created = await createBankQuestion(niche, addQuestion.trim(), addExpected.trim());
       setAddMode(false);
+      setEditMode(false);
       setAddQuestion("");
       setAddExpected("");
       resetAttemptFields();
@@ -343,24 +380,23 @@ export default function App() {
     }
   }
 
-  async function onSaveQuestion(id) {
-    const draft = drafts[id];
-    if (!draft?.text.trim() || !draft?.expectedAnswer.trim()) {
-      setError("Вопрос и эталонный ответ не могут быть пустыми.");
+  async function onSaveEdit() {
+    const id = current?.bankQuestionId;
+    if (!id || !editQuestion.trim() || !editExpected.trim()) {
+      setError("Заполните поля «Вопрос» и «Эталон».");
       return;
     }
     setBusy(true);
     setError("");
     try {
-      await updateBankQuestion(id, draft.text.trim(), draft.expectedAnswer.trim());
-      const list = await reloadBank();
-      if (current?.bankQuestionId === id) {
-        const updated = list.find((item) => item.id === id);
-        if (updated) {
-          setCurrent({ ...current, text: updated.text });
-          setExpected(null);
-        }
-      }
+      await updateBankQuestion(id, editQuestion.trim(), editExpected.trim());
+      setEditMode(false);
+      setEditQuestion("");
+      setEditExpected("");
+      resetAttemptFields();
+      const question = await selectQuestion(niche, false, null, id);
+      setCurrent(question);
+      await reloadBank();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -368,7 +404,12 @@ export default function App() {
     }
   }
 
-  async function onDeleteQuestion(id) {
+  async function onDeleteCurrent() {
+    const id = current?.bankQuestionId;
+    if (!id) {
+      setError("Выберите вопрос из банка, чтобы удалить его.");
+      return;
+    }
     if (!window.confirm("Удалить этот вопрос из банка?")) {
       return;
     }
@@ -376,11 +417,12 @@ export default function App() {
     setError("");
     try {
       await deleteBankQuestion(id);
+      setEditMode(false);
+      setEditQuestion("");
+      setEditExpected("");
+      setCurrent(null);
+      resetAttemptFields();
       await reloadBank();
-      if (current?.bankQuestionId === id) {
-        setCurrent(null);
-        resetAttemptFields();
-      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -388,15 +430,11 @@ export default function App() {
     }
   }
 
-  function updateDraft(id, field, value) {
-    setDrafts((prev) => ({
-      ...prev,
-      [id]: { ...prev[id], [field]: value }
-    }));
-  }
-
-  const canAnswer = !addMode && Boolean(current) && answer.trim().length > 0 && !busy;
+  const canAnswer = !addMode && !editMode && Boolean(current) && answer.trim().length > 0 && !busy;
   const canSaveNew = addMode && addQuestion.trim().length > 0 && addExpected.trim().length > 0 && !busy;
+  const canSaveEdit = editMode && editQuestion.trim().length > 0 && editExpected.trim().length > 0 && !busy;
+  const canEditCurrent = Boolean(current?.bankQuestionId) && !addMode && !editMode && !busy;
+  const editorExpected = addMode ? addExpected : editExpected;
 
   return (
     <div className="page">
@@ -424,7 +462,7 @@ export default function App() {
               ))}
             </select>
           </label>
-          <button type="button" className="primary" onClick={() => loadQuestion()} disabled={busy || addMode}>
+          <button type="button" className="primary" onClick={() => loadQuestion()} disabled={busy || addMode || editMode}>
             Случайный вопрос
           </button>
           <label className="field grow">
@@ -437,7 +475,7 @@ export default function App() {
                   loadQuestion({ questionId: id });
                 }
               }}
-              disabled={busy || addMode || bank.length === 0}
+              disabled={busy || addMode || editMode || bank.length === 0}
             >
               <option value="">Выберите вопрос…</option>
               {bank.map((item) => (
@@ -447,15 +485,18 @@ export default function App() {
               ))}
             </select>
           </label>
-          <button type="button" onClick={() => loadQuestion({ generateNew: true })} disabled={busy || addMode}>
+          <button type="button" onClick={() => loadQuestion({ generateNew: true })} disabled={busy || addMode || editMode}>
             Сгенерировать новый вопрос
           </button>
-          <button type="button" onClick={onStartAdd} disabled={busy || addMode}>
+          <button type="button" className="danger" onClick={onAbortGenerate} disabled={!canAbort}>
+            Прервать
+          </button>
+          <button type="button" onClick={onStartAdd} disabled={busy || addMode || editMode}>
             Добавить вопрос
           </button>
         </div>
         <p className="hint">
-          Ниша: <strong>{nicheName}</strong>. Сгенерированный вопрос сразу попадает в банк.
+          Ниша: <strong>{nicheName}</strong>. Сгенерированный вопрос сразу попадает в банк. Текущий вопрос: «Изменить» / «Удалить».
         </p>
         {statusHint ? <p className="hint">{statusHint}</p> : null}
         {busy && progressLabel(progress) ? <p className="hint">{progressLabel(progress)}</p> : null}
@@ -476,6 +517,17 @@ export default function App() {
               disabled={busy}
             />
           </label>
+        ) : editMode ? (
+          <label className="field block">
+            <span>Текст вопроса</span>
+            <textarea
+              rows={4}
+              value={editQuestion}
+              onChange={(e) => setEditQuestion(e.target.value)}
+              placeholder="Текст вопроса"
+              disabled={busy}
+            />
+          </label>
         ) : current ? (
           <>
             <MarkdownView>{current.text}</MarkdownView>
@@ -487,20 +539,32 @@ export default function App() {
         )}
 
         <label className="field block">
-          <span>{addMode ? "Ответ (эталон)" : "Ответ"}</span>
+          <span>{addMode || editMode ? "Эталонный ответ (Markdown)" : "Ответ"}</span>
           <textarea
-            rows={addMode ? 14 : 6}
-            value={addMode ? addExpected : answer}
-            onChange={(e) => (addMode ? setAddExpected(e.target.value) : setAnswer(e.target.value))}
-            placeholder={addMode ? "Развёрнутый эталон (можно Markdown: заголовки, таблицы, ```csharp)" : "Введите ответ по вопросу"}
-            disabled={(!addMode && !current) || busy}
+            rows={addMode || editMode ? 14 : 6}
+            value={addMode ? addExpected : editMode ? editExpected : answer}
+            onChange={(e) => {
+              if (addMode) {
+                setAddExpected(e.target.value);
+              } else if (editMode) {
+                setEditExpected(e.target.value);
+              } else {
+                setAnswer(e.target.value);
+              }
+            }}
+            placeholder={
+              addMode || editMode
+                ? "Развёрнутый эталон (можно Markdown: заголовки, таблицы, ```csharp)"
+                : "Введите ответ по вопросу"
+            }
+            disabled={(!addMode && !editMode && !current) || busy}
           />
         </label>
 
-        {addMode && addExpected.trim() ? (
+        {(addMode || editMode) && editorExpected.trim() ? (
           <div className="preview">
             <strong>Предпросмотр эталона</strong>
-            <MarkdownView>{addExpected}</MarkdownView>
+            <MarkdownView>{editorExpected}</MarkdownView>
           </div>
         ) : null}
 
@@ -508,7 +572,7 @@ export default function App() {
           <button type="button" className="primary" onClick={onSubmitAnswer} disabled={!canAnswer}>
             Ответить
           </button>
-          <button type="button" onClick={onShowExpected} disabled={!current || busy || addMode}>
+          <button type="button" onClick={onShowExpected} disabled={!current || busy || addMode || editMode}>
             Посмотреть ответ
           </button>
           <button
@@ -517,6 +581,17 @@ export default function App() {
             disabled={busy || !addMode || !addQuestion.trim()}
           >
             Сгенерировать ответ
+          </button>
+          <button type="button" onClick={onStartEdit} disabled={!canEditCurrent}>
+            Изменить
+          </button>
+          <button
+            type="button"
+            className="danger"
+            onClick={onDeleteCurrent}
+            disabled={busy || addMode || !current?.bankQuestionId}
+          >
+            Удалить
           </button>
           {addMode ? (
             <>
@@ -528,16 +603,26 @@ export default function App() {
               </button>
             </>
           ) : null}
+          {editMode ? (
+            <>
+              <button type="button" className="primary" onClick={onSaveEdit} disabled={!canSaveEdit}>
+                Сохранить изменения
+              </button>
+              <button type="button" onClick={onCancelEdit} disabled={busy}>
+                Отменить
+              </button>
+            </>
+          ) : null}
         </div>
 
-        {expected && !addMode ? (
+        {expected && !addMode && !editMode ? (
           <div className="expected">
             <strong>Эталонный ответ</strong>
             <MarkdownView>{expected}</MarkdownView>
           </div>
         ) : null}
 
-        {verdict && !addMode ? (
+        {verdict && !addMode && !editMode ? (
           <div className={`verdict ${verdict.status}`}>
             <strong>{verdictLabel(verdict.status)}</strong>
             <MarkdownView>{verdict.text}</MarkdownView>
@@ -546,64 +631,6 @@ export default function App() {
             </p>
           </div>
         ) : null}
-      </section>
-
-      <section className="card">
-        <div className="toolbar">
-          <button type="button" onClick={onShowBank} disabled={busy}>
-            Показать все вопросы
-          </button>
-        </div>
-        {showBank ? (
-          bank.length === 0 ? (
-            <p className="muted">В этой нише пока нет подготовленных вопросов. Нажмите «Добавить вопрос».</p>
-          ) : (
-            <ul className="history">
-              {bank.map((item) => {
-                const draft = drafts[item.id] || { text: item.text, expectedAnswer: item.expectedAnswer };
-                return (
-                  <li key={item.id}>
-                    <div className="history-head">
-                      <span>{item.shortTitle}</span>
-                    </div>
-                    <label className="field block">
-                      <span>Вопрос</span>
-                      <textarea
-                        rows={3}
-                        value={draft.text}
-                        onChange={(e) => updateDraft(item.id, "text", e.target.value)}
-                        disabled={busy}
-                      />
-                    </label>
-                    <label className="field block">
-                      <span>Эталонный ответ (Markdown)</span>
-                      <textarea
-                        rows={8}
-                        value={draft.expectedAnswer}
-                        onChange={(e) => updateDraft(item.id, "expectedAnswer", e.target.value)}
-                        disabled={busy}
-                      />
-                    </label>
-                    <div className="preview">
-                      <strong>Предпросмотр</strong>
-                      <MarkdownView>{draft.expectedAnswer}</MarkdownView>
-                    </div>
-                    <div className="toolbar">
-                      <button type="button" className="primary" onClick={() => onSaveQuestion(item.id)} disabled={busy}>
-                        Сохранить
-                      </button>
-                      <button type="button" className="danger" onClick={() => onDeleteQuestion(item.id)} disabled={busy}>
-                        Удалить
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )
-        ) : (
-          <p className="muted">Банк вопросов скрыт, пока не нажмёте кнопку.</p>
-        )}
       </section>
     </div>
   );

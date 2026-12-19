@@ -24,6 +24,7 @@ public static class SeedData
             return;
         }
 
+        var byText = bank.ToDictionary(x => x.Text, StringComparer.Ordinal);
         foreach (var item in bank)
         {
             var existing = await db.Questions.FirstOrDefaultAsync(x => x.Text == item.Text, cancellationToken);
@@ -37,11 +38,23 @@ public static class SeedData
                     Keywords = item.Keywords,
                     ExpectedAnswer = item.Expected
                 });
+            }
+            else
+            {
+                existing.ExpectedAnswer = item.Expected;
+                existing.Keywords = item.Keywords;
+            }
+        }
+
+        var extras = await db.Questions.Where(x => x.NicheId == "csharp").ToListAsync(cancellationToken);
+        foreach (var extra in extras)
+        {
+            if (byText.ContainsKey(extra.Text))
+            {
                 continue;
             }
 
-            existing.ExpectedAnswer = item.Expected;
-            existing.Keywords = item.Keywords;
+            extra.ExpectedAnswer = BankMarkdown.Normalize(extra.ExpectedAnswer);
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -135,7 +148,7 @@ public static class SeedData
         {
             if (File.Exists(path))
             {
-                return File.ReadAllText(path);
+                return BankMarkdown.Normalize(File.ReadAllText(path));
             }
         }
 

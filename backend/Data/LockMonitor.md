@@ -1,102 +1,29 @@
 # lock, Monitor, SemaphoreSlim, Mutex
 
-**Что.** `Monitor` — взаимное исключение внутри **одного** процесса CLR на объекте-воротах. `lock` — синтаксис `Monitor.Enter`/`Exit` с `finally`. `SemaphoreSlim` — счётный семафор в процессе; `WaitAsync` не блокирует поток на ожидании. `Mutex` — объект ядра OS, может быть именованным и разделяться **процессами**.
+**Что.** `Monitor` — взаимное исключение **внутри одного процесса** на объекте-воротах. `lock` — `Monitor.Enter`/`Exit` с `finally`. `SemaphoreSlim` — счётный семафор процесса, `WaitAsync` не держит поток. `Mutex` — объект ядра, может быть именованным между процессами.
 
-**Где.** `lock`/`Monitor`/`SemaphoreSlim` — память процесса. `Mutex` — kernel handle (переход user/kernel). Критическая секция защищает инвариант данных, на которые указывает тот же `_gate`.
+**Где.** `lock`/`Monitor`/`SemaphoreSlim` — память процесса. `Mutex` — kernel handle. Секция защищает инвариант данных за тем же `_gate`.
 
-**Когда.** In-process короткая CPU-секция без `await` — `lock`. Ограничить N одновременных async I/O — `SemaphoreSlim`. Два exe на машине / named lock — `Mutex`. `lock` вокруг `await` не компилируется: монитор нельзя удерживать через state machine.
+**Когда.** Короткая CPU-секция без `await` — `lock`. Ограничить N async I/O — `SemaphoreSlim`. Два процесса / named lock — `Mutex`. `lock` вокруг `await` не компилируется.
 
 ## 1. lock = Monitor
 
 ```csharp
-lock (_gate)
-{
-    _count++;
-}
+lock (_gate) { _count++; }
 ```
 
-```csharp
-bool taken = false;
-try
-{
-    Monitor.Enter(_gate, ref taken);
-    _count++;
-}
-finally
-{
-    if (taken) Monitor.Exit(_gate);
-}
-```
+Ворота: `private readonly object _gate = new();`. Запрещено `lock(this)`, `lock(typeof(T))`, `lock("string")`.
 
-Ворота: `private readonly object _gate = new();`. Запрещено: `lock(this)`, `lock(typeof(T))`, `lock("string")` — чужой код может взять тот же объект.
-
-`Monitor.Wait`/`Pulse`/`PulseAll` — условие на том же объекте. Для очередей обычно `Channel<T>`.
-
-## 2. Ограничения lock
+## 2. Ограничения
 
 | Сценарий | Почему нельзя |
 |---|---|
 | `await` внутри | нет across async |
 | Другой процесс | монитор процесса |
-| Длинный I/O под lock | держит взаимное исключение на syscall |
+| Длинный I/O под lock | держит исключение на syscall |
 
-`lock` реентерабелен **на том же потоке**: повторный `lock(_gate)` не дедлочит себя, но легко запутывает инвариант.
+Реентерабелен на том же потоке: повторный `lock(_gate)` себя не дедлочит.
 
-## 3. SemaphoreSlim
+## 3. SemaphoreSlim vs Mutex
 
-```csharp
-private readonly SemaphoreSlim _pool = new(4, 4);
-
-async Task Handle(CancellationToken ct)
-{
-    await _pool.WaitAsync(ct);
-    try { await CallDownstream(ct); }
-    finally { _pool.Release(); }
-}
-```
-
-| | `lock` / Monitor | `SemaphoreSlim(1,1)` |
-|---|---|---|
-| `WaitAsync` | нет | да |
-| Реентерабельность | да, тот же поток | нет: повторный Wait на том же потоке — self-deadlock |
-| Межпроцессно | нет | нет |
-
-## 4. Mutex
-
-```csharp
-using var mutex = new Mutex(false, @"Global\LearnIT.Job");
-if (!mutex.WaitOne(TimeSpan.FromSeconds(1)))
-    return;
-try { RunOnce(); }
-finally { mutex.ReleaseMutex(); }
-```
-
-Именованный Mutex — один экземпляр job на машину. `AbandonedMutexException`: процесс умер, держа замок. Для in-process Mutex дороже `lock`.
-
-## 5. Смежные примитивы
-
-| Примитив | Назначение |
-|---|---|
-| `ReaderWriterLockSlim` | много читателей, редкая запись |
-| `Channel<T>` | producer/consumer, backpressure |
-| `Interlocked` | атомарный счётчик без монитора |
-| `SpinLock` | крошечная CPU-секция, не I/O |
-| `Semaphore` (не Slim) | kernel, может быть named |
-
-Порядок взятия нескольких lock фиксирован; HTTP/диск не вызывать под монитором.
-
-## 6. Инварианты
-
-1. `lock` = in-process Monitor, без `await`.
-2. Приватный объект-ворота.
-3. Async-лимит N: `SemaphoreSlim.WaitAsync`.
-4. Межпроцессно: named Mutex.
-5. Короткая секция; I/O снаружи.
-
-```csharp
-lock (_gate) { File.WriteAllText(path, payload); }
-
-string snapshot;
-lock (_gate) snapshot = _payload;
-await File.WriteAllTextAsync(path, snapshot, ct);
-```
+`SemaphoreSlim.WaitAsync(ct)` — лимит параллельных await. `Mutex` — cross-process, дороже user/kernel. Для очередей внутри процесса обычно `Channel<T>`, не `Monitor.Wait`.

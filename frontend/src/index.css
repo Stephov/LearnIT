@@ -239,6 +239,12 @@ button:disabled {
   font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
 }
 
+.md pre code.hljs {
+  background: transparent;
+  padding: 0;
+  display: block;
+}
+
 .md :not(pre) > code {
   font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
   font-size: 0.9em;
@@ -295,52 +301,3 @@ button:disabled {
   border-color: #ffccc7;
 }
 
-.add-form {
-  margin-top: 16px;
-  padding: 12px;
-  border: 1px dashed var(--line);
-  border-radius: 12px;
-}
-
-.add-form h3 {
-  margin: 0 0 8px;
-  font-size: 1rem;
-}
-
-.add-form .field.block {
-  margin: 8px 0;
-}
-
-.history {
-  list-style: none;
-  padding: 0;
-  margin: 16px 0 0;
-  display: grid;
-  gap: 12px;
-}
-
-.history li {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 12px;
-}
-
-.history-head {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  color: var(--muted);
-  font-size: 0.9rem;
-  margin-bottom: 8px;
-}
-
-.pill {
-  margin-left: auto;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #eef2f6;
-}
-
-.pill.correct { background: #d9f7be; color: var(--ok); }
-.pill.partial { background: #fff1b8; color: var(--mid); }
-.pill.incorrect { background: #ffccc7; color: var(--bad); }
