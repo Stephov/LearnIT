@@ -29,11 +29,16 @@ public sealed record BankQuestionDto(
     string NicheName,
     string Text,
     string ExpectedAnswer,
-    string ShortTitle);
+    string ShortTitle,
+    bool IsFavorite);
 
 public sealed record BankQuestionWriteRequest(string? NicheId, string Text, string ExpectedAnswer);
 
 public sealed record GenerateExpectedRequest(string? NicheId, string Text);
+
+public sealed record GeneratedExpectedDto(string ExpectedAnswer);
+
+public sealed record SetFavoriteRequest(bool IsFavorite);
 
 public sealed record LlmProgressDto(
     string Phase,

@@ -283,7 +283,8 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         }
 
         var rows = await query
-            .OrderBy(x => x.Niche!.Name)
+            .OrderByDescending(x => x.IsFavorite)
+            .ThenBy(x => x.Niche!.Name)
             .ThenBy(x => x.Text)
             .ToListAsync(cancellationToken);
 
@@ -394,7 +395,7 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
         return ToDto(question, niche.Name);
     }
 
-    public async Task<BankQuestionDto> GenerateExpectedAsync(
+    public async Task<GeneratedExpectedDto> GenerateExpectedAsync(
         GenerateExpectedRequest request,
         CancellationToken cancellationToken)
     {
@@ -444,18 +445,21 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
                 "LLM не вернул эталон нужной глубины для этого вопроса (простой: результат+почему; концепция: Что/Где/Когда, до трёх разделов).");
         }
 
-        var existing = await FindBankQuestionAsync(nicheId, text, cancellationToken);
-        if (existing is not null)
-        {
-            return await UpdateBankQuestionAsync(
-                existing.Id,
-                new BankQuestionWriteRequest(nicheId, text, expected),
-                cancellationToken);
-        }
+        return new GeneratedExpectedDto(expected);
+    }
 
-        return await CreateBankQuestionAsync(
-            new BankQuestionWriteRequest(nicheId, text, expected),
-            cancellationToken);
+    public async Task<BankQuestionDto> SetFavoriteAsync(
+        Guid id,
+        SetFavoriteRequest request,
+        CancellationToken cancellationToken)
+    {
+        var question = await db.Questions.Include(x => x.Niche)
+            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
+            ?? throw new InvalidOperationException("Вопрос не найден.");
+        question.IsFavorite = request.IsFavorite;
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Банк: избранное {Id} = {Favorite}", question.Id, question.IsFavorite);
+        return ToDto(question, question.Niche?.Name ?? question.NicheId);
     }
 
     public async Task<BankQuestionDto> UpdateBankQuestionAsync(
@@ -1023,7 +1027,14 @@ public sealed class InterviewService(AppDbContext db, ILlmClient llm, ILogger<In
     }
 
     private static BankQuestionDto ToDto(Question question, string nicheName) =>
-        new(question.Id, question.NicheId, nicheName, question.Text, question.ExpectedAnswer, ShortTitle(question.Text));
+        new(
+            question.Id,
+            question.NicheId,
+            nicheName,
+            question.Text,
+            question.ExpectedAnswer,
+            ShortTitle(question.Text),
+            question.IsFavorite);
 
     internal static string ShortTitle(string text)
     {

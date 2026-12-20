@@ -1,6 +1,7 @@
 import { common } from "lowlight";
 import csharp from "highlight.js/lib/languages/csharp";
 import ReactMarkdown from "react-markdown";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { normalizeGfmTables } from "./htmlToMarkdown.js";
@@ -79,7 +80,7 @@ export default function MarkdownView({ children }) {
   return (
     <div className="md">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkBreaks]}
         rehypePlugins={[
           [
             rehypeHighlight,

@@ -76,6 +76,30 @@ body {
   min-width: 220px;
 }
 
+.bank-pick {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.bank-pick select {
+  flex: 1;
+  min-width: 0;
+}
+
+button.star {
+  min-width: 44px;
+  padding: 10px 12px;
+  font-size: 1.15rem;
+  line-height: 1;
+}
+
+button.star.on {
+  color: #b8860b;
+  border-color: #e6d08a;
+  background: #fffbeb;
+}
+
 .field.block {
   width: 100%;
   margin: 16px 0 12px;
@@ -281,6 +305,10 @@ button:disabled {
   border-radius: 12px;
   border: 1px solid var(--line);
   background: #f7fafc;
+}
+
+.expected .toolbar {
+  margin-top: 12px;
 }
 
 .verdict {

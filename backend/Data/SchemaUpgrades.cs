@@ -7,6 +7,7 @@ public static class SchemaUpgrades
     public static async Task ApplyAsync(AppDbContext db, CancellationToken cancellationToken = default)
     {
         await AddColumnIfMissingAsync(db, "Questions", "ExpectedAnswer", "TEXT NOT NULL DEFAULT ''", cancellationToken);
+        await AddColumnIfMissingAsync(db, "Questions", "IsFavorite", "INTEGER NOT NULL DEFAULT 0", cancellationToken);
         await AddColumnIfMissingAsync(db, "Attempts", "ExpectedAnswer", "TEXT", cancellationToken);
         await AddColumnIfMissingAsync(db, "Attempts", "SourceQuestionId", "TEXT", cancellationToken);
     }

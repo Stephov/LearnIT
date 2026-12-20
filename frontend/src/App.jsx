@@ -10,6 +10,7 @@ import {
   getNiches,
   getQuestionBank,
   selectQuestion,
+  setQuestionFavorite,
   submitAnswer,
   updateBankQuestion
 } from "./api.js";
@@ -102,6 +103,7 @@ export default function App() {
   const [progress, setProgress] = useState(null);
   const [pollSeconds, setPollSeconds] = useState(180);
   const [canAbort, setCanAbort] = useState(false);
+  const [canSaveGenerated, setCanSaveGenerated] = useState(false);
   const abortRef = useRef(null);
 
   const nicheName = useMemo(
@@ -110,6 +112,11 @@ export default function App() {
   );
 
   const selectedBankId = current?.bankQuestionId || "";
+  const favoriteBank = useMemo(() => bank.filter((item) => item.isFavorite), [bank]);
+  const otherBank = useMemo(() => bank.filter((item) => !item.isFavorite), [bank]);
+  const currentIsFavorite = Boolean(
+    bank.find((item) => item.id === selectedBankId)?.isFavorite
+  );
 
   const llmTimeoutMs = (pollSeconds + 25) * 1000;
 
@@ -176,6 +183,7 @@ export default function App() {
     setVerdict(null);
     setAnswer("");
     setExpected(null);
+    setCanSaveGenerated(false);
   }
 
   function beginAbortable() {
@@ -336,9 +344,13 @@ export default function App() {
   }
 
   async function onGenerateExpected() {
-    const text = addQuestion.trim();
-    if (!addMode || !text) {
-      setError("В режиме «Добавить вопрос» введите текст, затем нажмите «Сгенерировать ответ».");
+    const text = (addMode ? addQuestion : current?.text || "").trim();
+    if (editMode || !text) {
+      setError(
+        addMode
+          ? "Введите текст вопроса, затем нажмите «Сгенерировать ответ»."
+          : "Откройте вопрос из банка или введите новый, затем нажмите «Сгенерировать ответ»."
+      );
       return;
     }
 
@@ -347,20 +359,60 @@ export default function App() {
     setStatusHint(`Генерация ответа: xAI HTTP, затем Cursor CLI при сбое (лимит CLI ~${pollSeconds} с). «Прервать» отменяет запрос.`);
     const signal = beginAbortable();
     try {
-      const saved = await generateExpected(niche, text, llmTimeoutMs, signal);
-      setAddMode(false);
-      setEditMode(false);
-      setAddQuestion("");
-      setAddExpected("");
-      resetAttemptFields();
-      const question = await selectQuestion(niche, false, null, saved.id, llmTimeoutMs);
-      setCurrent(question);
-      setExpected(saved.expectedAnswer);
-      await reloadBank();
+      const generated = await generateExpected(niche, text, llmTimeoutMs, signal);
+      const expectedText = generated.expectedAnswer || "";
+      if (addMode) {
+        setAddExpected(expectedText);
+        setCanSaveGenerated(false);
+      } else {
+        setAnswer(expectedText);
+        setExpected(expectedText);
+        setCanSaveGenerated(Boolean(current?.bankQuestionId && expectedText.trim()));
+      }
     } catch (err) {
       setError(err.message);
     } finally {
       await finishLlmCall(true);
+    }
+  }
+
+  async function onToggleFavorite() {
+    const id = current?.bankQuestionId;
+    if (!id) {
+      setError("Выберите вопрос из банка, чтобы добавить в избранное.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await setQuestionFavorite(id, !currentIsFavorite);
+      await reloadBank();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onSaveGeneratedExpected() {
+    const id = current?.bankQuestionId;
+    const questionText = (current?.text || "").trim();
+    const expectedText = (expected || answer || "").trim();
+    if (!id || !questionText || !expectedText) {
+      setError("Нет сгенерированного эталона для сохранения.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await updateBankQuestion(id, questionText, expectedText);
+      setCanSaveGenerated(false);
+      setStatusHint("Сгенерированный ответ сохранён как эталон вопроса.");
+      await reloadBank();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -442,6 +494,10 @@ export default function App() {
   const canSaveNew = addMode && addQuestion.trim().length > 0 && addExpected.trim().length > 0 && !busy;
   const canSaveEdit = editMode && editQuestion.trim().length > 0 && editExpected.trim().length > 0 && !busy;
   const canEditCurrent = Boolean(current?.bankQuestionId) && !addMode && !editMode && !busy;
+  const canGenerateExpected =
+    !busy &&
+    !editMode &&
+    (addMode ? addQuestion.trim().length > 0 : Boolean(current?.text));
   const editorExpected = addMode ? addExpected : editExpected;
 
   return (
@@ -475,23 +531,47 @@ export default function App() {
           </button>
           <label className="field grow">
             <span>Вопрос из банка</span>
-            <select
-              value={selectedBankId}
-              onChange={(e) => {
-                const id = e.target.value;
-                if (id) {
-                  loadQuestion({ questionId: id });
-                }
-              }}
-              disabled={busy || addMode || editMode || bank.length === 0}
-            >
-              <option value="">Выберите вопрос…</option>
-              {bank.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.shortTitle}
-                </option>
-              ))}
-            </select>
+            <div className="bank-pick">
+              <select
+                value={selectedBankId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  if (id) {
+                    loadQuestion({ questionId: id });
+                  }
+                }}
+                disabled={busy || addMode || editMode || bank.length === 0}
+              >
+                <option value="">Выберите вопрос…</option>
+                {favoriteBank.length > 0 ? (
+                  <optgroup label="Избранное">
+                    {favoriteBank.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        ★ {item.shortTitle}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {otherBank.length > 0 ? (
+                  <optgroup label={favoriteBank.length > 0 ? "Остальные" : "Все вопросы"}>
+                    {otherBank.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.shortTitle}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+              </select>
+              <button
+                type="button"
+                className={currentIsFavorite ? "star on" : "star"}
+                onClick={onToggleFavorite}
+                disabled={busy || addMode || editMode || !current?.bankQuestionId}
+                title={currentIsFavorite ? "Убрать из избранного" : "В избранное"}
+              >
+                {currentIsFavorite ? "★" : "☆"}
+              </button>
+            </div>
           </label>
           <button type="button" onClick={() => loadQuestion({ generateNew: true })} disabled={busy || addMode || editMode}>
             Сгенерировать новый вопрос
@@ -582,11 +662,7 @@ export default function App() {
           <button type="button" onClick={onShowExpected} disabled={!current || busy || addMode || editMode}>
             Посмотреть ответ
           </button>
-          <button
-            type="button"
-            onClick={onGenerateExpected}
-            disabled={busy || !addMode || !addQuestion.trim()}
-          >
+          <button type="button" onClick={onGenerateExpected} disabled={!canGenerateExpected}>
             Сгенерировать ответ
           </button>
           <button type="button" onClick={onStartEdit} disabled={!canEditCurrent}>
@@ -626,6 +702,18 @@ export default function App() {
           <div className="expected">
             <strong>Эталонный ответ</strong>
             <MarkdownView>{expected}</MarkdownView>
+            {canSaveGenerated ? (
+              <div className="toolbar">
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={onSaveGeneratedExpected}
+                  disabled={busy || !current?.bankQuestionId || !(expected || "").trim()}
+                >
+                  Сохранить сгенерированный ответ
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 

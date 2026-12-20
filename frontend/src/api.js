@@ -141,6 +141,16 @@ export async function updateBankQuestion(id, text, expectedAnswer) {
   );
 }
 
+export async function setQuestionFavorite(id, isFavorite) {
+  return readJson(
+    await fetch(`/api/questions/${id}/favorite`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isFavorite: Boolean(isFavorite) })
+    })
+  );
+}
+
 export async function deleteBankQuestion(id) {
   const response = await fetch(`/api/questions/${id}`, { method: "DELETE" });
   if (!response.ok) {

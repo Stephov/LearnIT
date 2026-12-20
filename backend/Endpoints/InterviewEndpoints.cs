@@ -70,6 +70,18 @@ public static class InterviewEndpoints
             return Results.Ok(new { ok = true, canceled });
         });
 
+        api.MapPatch("/questions/{id:guid}/favorite", async (Guid id, SetFavoriteRequest? body, InterviewService interview, CancellationToken ct) =>
+        {
+            try
+            {
+                return Results.Ok(await interview.SetFavoriteAsync(id, body ?? new SetFavoriteRequest(false), ct));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
         api.MapPost("/questions/generate-expected", async (GenerateExpectedRequest? body, InterviewService interview, CancellationToken ct) =>
         {
             if (body is null || string.IsNullOrWhiteSpace(body.Text))
