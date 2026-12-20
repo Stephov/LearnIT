@@ -3,6 +3,7 @@ import csharp from "highlight.js/lib/languages/csharp";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
+import { normalizeGfmTables } from "./htmlToMarkdown.js";
 import "highlight.js/styles/github-dark.min.css";
 
 const languages = { ...common, csharp };
@@ -16,7 +17,8 @@ function normalizeMarkdown(source) {
   if (fences % 2 === 1) {
     text += "\n```\n";
   }
-  return preserveInlineCodeBreaks(text);
+  text = preserveInlineCodeBreaks(text);
+  return normalizeGfmTables(text);
 }
 
 function preserveInlineCodeBreaks(text) {

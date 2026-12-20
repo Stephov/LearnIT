@@ -25,7 +25,7 @@ export function htmlToMarkdown(html) {
   const doc = new DOMParser().parseFromString(fragment, "text/html");
   const root = doc.body || doc;
   const md = renderNodes(root.childNodes, { pre: false }).replace(/[ \t]+\n/g, "\n");
-  return collapseBlankLines(md).trim() + "\n";
+  return collapseBlankLines(normalizeGfmTables(md)).trim() + "\n";
 }
 
 function hasStructuredHtml(html) {
@@ -156,13 +156,51 @@ function renderNode(node, ctx) {
 
 function renderList(list, ordered) {
   const items = [...list.children].filter((el) => el.tagName === "LI");
-  return items
-    .map((li, i) => {
-      const body = renderNodes(li.childNodes, { pre: false }).trim().replace(/\n+/g, "\n  ");
-      const bullet = ordered ? `${i + 1}. ` : "- ";
-      return bullet + body;
-    })
-    .join("\n");
+  const chunks = [];
+  let current = [];
+  let index = 0;
+
+  const flushList = () => {
+    if (current.length === 0) {
+      return;
+    }
+    chunks.push(current.join("\n"));
+    current = [];
+  };
+
+  for (const li of items) {
+    const body = renderNodes(li.childNodes, { pre: false }).trim();
+    const { item, table } = peelTrailingTable(body);
+    const bullet = ordered ? `${index + 1}. ` : "- ";
+    index += 1;
+    const itemText = item
+      .split("\n")
+      .map((line, lineIndex) => (lineIndex === 0 ? line : `  ${line.trimStart()}`))
+      .join("\n");
+    current.push(bullet + itemText);
+    if (table) {
+      flushList();
+      chunks.push(table);
+      index = 0;
+    }
+  }
+
+  flushList();
+  return "\n\n" + chunks.join("\n\n") + "\n\n";
+}
+
+function peelTrailingTable(body) {
+  const lines = body.split("\n");
+  let i = 0;
+  while (i < lines.length && !looksLikeTableLine(lines[i])) {
+    i += 1;
+  }
+  if (i === lines.length) {
+    return { item: body, table: "" };
+  }
+  const item = lines.slice(0, i).join("\n").trim();
+  const table = lines.slice(i).map((line) => line.trim()).join("\n").trim();
+  return { item, table };
 }
 
 function convertTable(table) {
@@ -257,4 +295,120 @@ export function insertText(value, start, end, chunk) {
   const next = value.slice(0, start) + chunk + value.slice(end);
   const caret = start + chunk.length;
   return { next, caret };
+}
+
+export function normalizeGfmTables(source) {
+  const lines = String(source ?? "").replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let inFence = false;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trimStart().startsWith("```")) {
+      inFence = !inFence;
+      out.push(line);
+      i += 1;
+      continue;
+    }
+
+    if (!inFence) {
+      const taken = takeTableBlock(lines, i);
+      if (taken) {
+        if (out.length > 0 && out[out.length - 1].trim() !== "") {
+          out.push("");
+        }
+        out.push(...taken.rows);
+        i = taken.next;
+        if (i < lines.length && lines[i].trim() !== "") {
+          out.push("");
+        }
+        continue;
+      }
+    }
+
+    out.push(line);
+    i += 1;
+  }
+  return out.join("\n");
+}
+
+function takeTableBlock(lines, start) {
+  const first = stripListMarker(lines[start]);
+  if (!looksLikeTableLine(first)) {
+    return null;
+  }
+
+  const raw = [];
+  let i = start;
+  while (i < lines.length) {
+    const stripped = stripListMarker(lines[i]);
+    if (!looksLikeTableLine(stripped) && !isSeparatorRow(stripped)) {
+      break;
+    }
+    raw.push(stripped);
+    i += 1;
+  }
+
+  if (raw.length < 2) {
+    return null;
+  }
+
+  return { rows: formatGfmTable(raw), next: i };
+}
+
+function stripListMarker(line) {
+  return line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim();
+}
+
+function looksLikeTableLine(line) {
+  const t = line.trim();
+  if (!t || t.startsWith("```") || t.startsWith(">")) {
+    return false;
+  }
+  const pipes = (t.match(/\|/g) || []).length;
+  return pipes >= 2 || isSeparatorRow(t);
+}
+
+function isSeparatorRow(line) {
+  const t = line.trim();
+  if (!t.includes("-")) {
+    return false;
+  }
+  const inner = t.replace(/^\|/, "").replace(/\|$/, "");
+  const cells = inner.split("|");
+  return cells.length > 0 && cells.every((cell) => /^\s*:?-{2,}:?\s*$/.test(cell));
+}
+
+function formatGfmTable(rawRows) {
+  const parsed = rawRows.map(parseTableRow);
+  const width = Math.max(1, ...parsed.map((row) => row.cells.length));
+  const padded = parsed.map((row) => {
+    const cells = row.cells.slice();
+    while (cells.length < width) {
+      cells.push("");
+    }
+    return { ...row, cells: cells.slice(0, width) };
+  });
+
+  const header = padded.find((row) => !row.separator) ?? padded[0];
+  const body = padded.filter((row) => row !== header && !row.separator);
+  const fmt = (cells) => `| ${cells.map((cell) => cell.replace(/\s+/g, " ").trim()).join(" | ")} |`;
+  const sep = `| ${header.cells.map(() => "---").join(" | ")} |`;
+  return [fmt(header.cells), sep, ...body.map((row) => fmt(row.cells))];
+}
+
+function parseTableRow(line) {
+  const t = line.trim();
+  if (isSeparatorRow(t)) {
+    const inner = t.replace(/^\|/, "").replace(/\|$/, "");
+    return { separator: true, cells: inner.split("|").map((cell) => cell.trim()) };
+  }
+  let parts = t.split("|");
+  if (t.startsWith("|")) {
+    parts = parts.slice(1);
+  }
+  if (t.endsWith("|")) {
+    parts = parts.slice(0, -1);
+  }
+  return { separator: false, cells: parts.map((cell) => cell.trim()) };
 }
