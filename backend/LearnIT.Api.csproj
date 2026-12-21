@@ -17,4 +17,20 @@
     <None Update="Data\*.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <Target Name="CopySpaFromDist" BeforeTargets="BeforeBuild">
+    <PropertyGroup>
+      <SpaDist>$(MSBuildProjectDirectory)\..\frontend\dist</SpaDist>
+      <SpaWwwroot>$(MSBuildProjectDirectory)\wwwroot</SpaWwwroot>
+    </PropertyGroup>
+    <ItemGroup>
+      <_SpaFiles Include="$(SpaDist)\**\*.*" Condition="Exists('$(SpaDist)\index.html')" />
+    </ItemGroup>
+    <MakeDir Directories="$(SpaWwwroot)" Condition="Exists('$(SpaDist)\index.html')" />
+    <Copy
+      SourceFiles="@(_SpaFiles)"
+      DestinationFiles="@(_SpaFiles->'$(SpaWwwroot)\%(RecursiveDir)%(Filename)%(Extension)')"
+      SkipUnchangedFiles="true"
+      Condition="'@(_SpaFiles)' != ''" />
+  </Target>
+
 </Project>

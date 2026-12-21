@@ -6,6 +6,8 @@
 *.db-wal
 frontend/node_modules/
 frontend/dist/
+backend/wwwroot/
+publish/
 .vs/
 *.user
 .env

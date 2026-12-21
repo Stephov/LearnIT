@@ -18,35 +18,85 @@ File → Open → Project/Solution (или двойной щелчок):
 
 `D:\Step\Programs\_WEB\LearnIT\LearnIT.slnx`
 
-Нужна Visual Studio 2022 17.13+ / VS 2026 с поддержкой XML-solution (`.slnx`). В Solution Explorer: **backend** (`LearnIT.Api`), **frontend** (`LearnIT.Web`), README. F5 — API; сайт — `npm run dev` у `LearnIT.Web`.
+Нужна Visual Studio 2022 17.13+ / VS 2026 с поддержкой XML-solution (`.slnx`). В Solution Explorer: **backend** (`LearnIT.Api`), **frontend** (`LearnIT.Web`), README. После `npm run build` F5 открывает весь сайт на `http://localhost:5088`. Для правки UI без сборки — `npm run dev`.
 
 ## Как запустить
 
-Нужны **два терминала**. Сначала бэкенд, затем фронтенд. Можно открыть `LearnIT.slnx` и запускать API из Visual Studio.
-
-### 1. Бэкенд
+Обычный режим — **один процесс**, один URL. Сборка фронтенда копируется в `backend\wwwroot`, Kestrel отдаёт и API, и сайт.
 
 ```powershell
+cd D:\Step\Programs\_WEB\LearnIT\frontend
+npm install
+npm run build
+
 cd D:\Step\Programs\_WEB\LearnIT\backend
 dotnet restore
 dotnet run
 ```
 
-API: `http://localhost:5088`  
-Проверка: `http://localhost:5088/api/health`
+Сайт и API: **http://localhost:5088**  
+Проверка: `http://localhost:5088/api/health`  
+База: `backend\App_Data\learnit.db` (создаётся сама).
 
-База создаётся автоматически: `backend\App_Data\learnit.db`.
+`dotnet build` копирует `frontend\dist` → `backend\wwwroot`, если `dist` уже собран.
 
-### 2. Фронтенд
+### Разработка (Vite + два процесса)
+
+CORS и прокси на `5173` остаются. API на `5088`, Vite проксирует `/api`.
+
+```powershell
+cd D:\Step\Programs\_WEB\LearnIT\backend
+dotnet run
+```
 
 ```powershell
 cd D:\Step\Programs\_WEB\LearnIT\frontend
-npm install
 npm run dev
 ```
 
-Сайт: `http://localhost:5173`  
-Vite проксирует `/api` на бэкенд `5088`.
+Сайт: `http://localhost:5173`
+
+## Локальный CI/CD (publish)
+
+Сборка фронтенда + `dotnet publish -c Release` в папку `publish\` (рядом с решением). **App_Data\learnit.db не затирается.** Windows Service не ставится.
+
+```powershell
+cd D:\Step\Programs\_WEB\LearnIT
+.\publish-local.ps1
+.\publish-local.ps1 -Restart
+```
+
+Каталог: `D:\Step\Programs\_WEB\LearnIT\publish`  
+Сайт: **http://localhost:5088**  
+Другой каталог: `.\publish-local.ps1 -Output D:\Step\Programs\_WEB\LearnIT-run`
+
+`-Restart` останавливает `LearnIT.Api.exe`, публикует и запускает опубликованный exe.
+
+### Production: ключи и URL
+
+`dotnet user-secrets` действует только при `ASPNETCORE_ENVIRONMENT=Development`. У опубликованного exe скрипт ставит **Production** — задайте переменные окружения **до** запуска (или в той же сессии, что `-Restart`):
+
+```powershell
+$env:XAI_API_KEY = "ваш-xai-ключ"
+$env:CURSOR_API_KEY = "ваш-cursor-ключ"
+$env:ASPNETCORE_URLS = "http://localhost:5088"
+$env:ASPNETCORE_ENVIRONMENT = "Production"
+cd D:\Step\Programs\_WEB\LearnIT\publish
+.\LearnIT.Api.exe
+```
+
+| Переменная | Зачем |
+|---|---|
+| `XAI_API_KEY` | xAI HTTP (первый путь) |
+| `CURSOR_API_KEY` | запасной Cursor CLI |
+| `XAI_MODEL` | по умолчанию `grok-4-latest` |
+| `XAI_TIMEOUT_SECONDS` | лимит xAI, 60 с |
+| `CURSOR_POLL_SECONDS` | лимит CLI, 180 с |
+| `CURSOR_CLI_PATH` | путь к `cursor-agent.cmd`, если не в PATH |
+| `ASPNETCORE_URLS` | `http://localhost:5088` |
+| `ASPNETCORE_ENVIRONMENT` | `Production` для publish |
+
+База опубликованного сайта: `publish\App_Data\learnit.db`. При первой публикации скрипт копирует существующий `backend\App_Data\learnit.db`, если в `publish` базы ещё нет.
 
 ## Как пользоваться
 

@@ -67,6 +67,16 @@ using (var scope = app.Services.CreateScope())
 
 app.UseMiddleware<RequestLoggingMiddleware>();
 app.UseCors();
+
+var webRoot = app.Environment.WebRootPath;
+var spaIndex = string.IsNullOrEmpty(webRoot) ? "" : Path.Combine(webRoot, "index.html");
+var serveSpa = File.Exists(spaIndex);
+if (serveSpa)
+{
+    app.UseDefaultFiles();
+    app.UseStaticFiles();
+}
+
 app.MapInterviewEndpoints();
 app.MapGet("/api/health", (ILlmClient llm) =>
 {
@@ -94,5 +104,10 @@ app.MapGet("/api/health", (ILlmClient llm) =>
         xaiModel = llmSettings.XaiModel
     });
 });
+
+if (serveSpa)
+{
+    app.MapFallbackToFile("index.html");
+}
 
 app.Run();
